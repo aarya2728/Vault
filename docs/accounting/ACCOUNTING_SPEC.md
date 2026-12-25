@@ -30,18 +30,22 @@ The current prototype (`contracts/src/lib.rs`) tracks vault solvency using aggre
 | $D_{\min}$ | `MIN_FIRST_DEPOSIT` | `u128` | `1_000` micro-USDC minimum when $S_{\text{total}} = 0$ (`contracts/src/lib.rs:161`; review raising to `1_000_000` before mainnet) |
 | $K$ | `SHARE_PRICE_SCALE` | `u128` | $10^{24}$ (`contracts/src/lib.rs:145`) |
 | $I$ | `idle_assets` | `u128` | Attributed USDC held by the vault contract on NEAR (both free and withdrawal-reserved) |
-| $I_{\text{res}}$ | `reserved_assets` | `u128` | Subset of $I$ strictly segregated to back finalized, claimable withdrawal liabilities ($L_{\text{claim}}$) |
+| $I_{\text{res}}$ | `reserved_assets` | `u128` | Subset of $I$ strictly segregated to back finalized `Claimable` withdrawal liabilities ($L_{\text{claim}}$) |
 | $I_{\text{free}}$ | `idle_free()` | `u128` | $I - I_{\text{res}}$; liquidity eligible for new outbound deployments or instant withdrawals |
 | $B_{\text{buf}}$ | `min_idle_buffer` | `u128` | Policy-configured minimum $I_{\text{free}}$ buffer retained after outbound deployments |
 | $U_{\text{unattr}}$ | `unattributed_assets()` | `u128` | $\max(0, \text{ft\_balance\_of}(\text{vault}) - I)$; direct transfers or unattributed returns (never counted in NAV) |
-| $T$ | `assets_in_transit` | `u128` | Sum of carried book value for positions in `OutboundPending` or `Returning` |
-| $V$ | `verified_deployed` | `u128` | Sum of independently verified value for positions in `Received`, `Invested`, `Active`, or `UnwindPending` |
-| $U_{\text{exp}}$ | `disputed_exposure` | `u128` | Sum of remaining principal for positions in `Disputed`, `PartiallyRecovered`, or `RecoveryPending` (disclosed separately) |
-| $L_{\text{claim}}$ | `claimable_liabilities` | `u128` | Sum of USDC owed to finalized withdrawal tickets whose shares are already burned |
+| $T$ | `assets_in_transit` | `u128` | Sum of `carry_value` for positions in `OutboundPending`, `Returning`, **or `Settling`** |
+| $V$ | `verified_deployed` | `u128` | Sum of independently verified `carry_value` for positions in `Received`, `Invested`, `Active`, or `UnwindPending` |
+| $U_{\text{carry}}$ | `impaired_carry_value` | `u128` | Sum of recognized `carry_value` for positions in `Disputed`, `PartiallyRecovered`, or `RecoveryPending` |
+| $E_{\text{exp}}$ | `disputed_principal_exposure` | `u128` | Sum of **face-value** `principal_remaining` ($P^{\text{rem}}_p$) for positions in `Disputed`, `PartiallyRecovered`, or `RecoveryPending` (disclosed separately; distinct from $U_{\text{carry}}$) |
+| $L_{\text{claim}}$ | `claimable_liabilities` | `u128` | Sum of USDC owed to `Claimable` withdrawal tickets whose shares are already burned (excludes `Claiming` payouts already deducted) |
+| $P_{\text{flight}}$ | `payouts_in_flight` | `u128` | Sum of `assets_allocated` for `Claiming` tickets whose `ft_transfer` promise has not resolved yet (not in $I$ or $L_{\text{claim}}$; restored if transfer fails) |
 | $L_{\text{fee}}$ | `accrued_fee_liabilities` | `u128` | Recognized protocol/performance fees owed but not yet paid out |
 | $S_{\text{total}}$ | `total_shares` | `u128` | Sum of active user share balances plus floating `Pending` queued shares |
 | $S_{\text{queued}}$ | `queued_shares` | `u128` | Subset of $S_{\text{total}}$ locked in `Pending` (floating-price) withdrawal tickets |
 | $S_{\text{user}}(u)$ | `shares[u]` | `u128` | Unqueued transferable/redeemable shares owned by account $u$ |
+
+Note on `Created`: positions in `Created` have not yet transferred assets out of $I_{\text{free}}$, so their `carry_value = 0` and they belong to no deployed/transit bucket until `dispatch_outbound` transitions them to `OutboundPending`.
 
 ### 2.1 Unique Monotonic Identifiers
 
@@ -58,7 +62,7 @@ Every cross-chain or token movement must additionally bind a deterministic **evi
 - **NEAR leg:** `(chain_id = "near:mainnet" | "near:testnet", tx_hash, receipt_id)`
 - **EVM leg:** `(chain_id = u64, tx_hash, log_index)`
 
-All consumed evidence keys are stored permanently in `processed_evidence: LookupMap<String, u64>` mapping `evidence_key -> execution_id`.
+All consumed or in-flight evidence keys are stored in `processed_evidence: LookupMap<String, EvidenceRecord>` with explicit reservation states (`Reserved` → `Consumed`, see Section 6).
 
 ---
 
@@ -67,14 +71,14 @@ All consumed evidence keys are stored permanently in `processed_evidence: Lookup
 ### 3.1 Canonical NAV Definitions
 
 $$
-\text{NAV}_{\text{gross}} = I + T + V
+\text{NAV}_{\text{gross}} = I + T + V + U_{\text{carry}}
 $$
 
 $$
 \text{NAV}_{\text{net}} = \text{NAV}_{\text{gross}} - L_{\text{claim}} - L_{\text{fee}}
 $$
 
-Note the strict conservation link between $I_{\text{res}}$ and $L_{\text{claim}}$:
+Note the strict conservation link between $I_{\text{res}}$ and $L_{\text{claim}}$ (covering `Claimable` tickets only; `Claiming` payouts are already deducted from $I$, $I_{\text{res}}$, and $L_{\text{claim}}$ and tracked in $P_{\text{flight}}$):
 
 $$
 I_{\text{res}} = L_{\text{claim}} \implies I - L_{\text{claim}} = I_{\text{free}}
@@ -83,26 +87,33 @@ $$
 Therefore, when no other fees are accrued ($L_{\text{fee}} = 0$):
 
 $$
-\text{NAV}_{\text{net}} = I_{\text{free}} + T + V
+\text{NAV}_{\text{net}} = I_{\text{free}} + T + V + U_{\text{carry}}
 $$
 
 Additional reporting metrics (exposed in views and monitoring, never silently conflated):
 
 | Metric | Formula | Purpose |
 | --- | --- | --- |
-| `gross_nav` | $I + T + V$ | Total book assets recognized on-chain (including segregated withdrawal cash) |
+| `gross_nav` | $I + T + V + U_{\text{carry}}$ | Total book assets recognized on-chain (including segregated withdrawal cash) |
 | `net_nav` | $\text{NAV}_{\text{gross}} - L_{\text{claim}} - L_{\text{fee}}$ | Equity backing $S_{\text{total}}$ |
-| `verified_nav` | $I_{\text{free}} + V - L_{\text{fee}}$ | Net equity excluding assets currently in transit ($T$) |
+| `verified_nav` | $I_{\text{free}} + V - L_{\text{fee}}$ | Net equity **strictly excluding** in-transit ($T$) and impaired/disputed ($U_{\text{carry}}$) balances |
 | `withdrawable_liquidity` | $I_{\text{free}}$ | Maximum USDC redeemable immediately without waiting for unwinds |
-| `disputed_exposure` | $U_{\text{exp}}$ | Principal in `Disputed` / `PartiallyRecovered` / `RecoveryPending` |
+| `assets_in_transit` | $T$ | Book value in `OutboundPending`, `Returning`, or `Settling` (disclosed prominently, never hidden inside TVL) |
+| `impaired_carry_value` | $U_{\text{carry}}$ | Book carrying value still held for `Disputed` / `PartiallyRecovered` / `RecoveryPending` positions |
+| `disputed_principal_exposure` | $E_{\text{exp}}$ | Face-value remaining principal ($P^{\text{rem}}_p$) for `Disputed` / `PartiallyRecovered` / `RecoveryPending` |
+| `payouts_in_flight` | $P_{\text{flight}}$ | Outgoing `Claiming` withdrawal transfers pending callback resolution |
 | `unattributed_balance` | $\max(0, \text{ft\_balance\_of}(\text{vault}) - I)$ | Unverified/donated tokens physically in the contract but excluded from NAV |
-| `realized_pnl_cumulative` | $\sum \text{profit} - \sum \text{loss}$ | Net cumulative closed/recognized strategy P&L |
-| `unrealized_pnl` | $\sum_{p \in \text{Active}} (V_p - P^{\text{rem}}_p)$ | Difference between verified market value and remaining cost basis |
+| `realized_pnl_cumulative` | $\sum \text{profit} - \sum \text{loss}$ | Net cumulative closed/recognized nominal strategy P&L |
+| `unrealized_pnl` | $\sum_{p \in \text{Active} \cup \text{Disputed}} (C_p - P^{\text{rem}}_p)$ | Difference between carried/verified value and remaining cost basis |
 
 > **Rule — Unverified inflows never inflate NAV:** Direct `ft_transfer` calls to the vault contract do **not** increment `idle_assets` or `net_nav`. Only `ft_on_transfer` deposits (which mint shares) and verified, execution-ID-attributed settlement returns/refunds (which adjust `position` state and `idle_assets`) modify $I$.
 
-> **Rule — Carrying value on `Disputed` / `RecoveryPending`:** When a position moves from `Active`/`OutboundPending`/`Returning` into `Disputed` or `RecoveryPending`, its carried amount must **not** remain silently mixed into $V$ (verified deployed). Choose one policy before mainnet via governance parameter (default: **conservative**):
-> - **Conservative (recommended v1 default):** Move remaining principal into $U_{\text{exp}}$ (separate disclosure), retain `carry = 0` in `V` only if written down via `LossRecognized`; while `Disputed`/`RecoveryPending`, freeze new deposits? At minimum **freeze all new outbound allocations**, block instant price-locking, and display `carried_nav` alongside `verified_nav` and `disputed_exposure` so depositors see the exact impaired range.
+> **Rule — Assets-in-transit valuation & haircut policy (Issue 7):** Counting $T$ at 100% of nominal value in `net_nav` is a risk-policy choice, not a guarantee of recoverability. Under v1:
+> - While `now < pos.deadline_ms`, `carry_value` in $T$ may reflect up to `100%` minus a governance-configured `transit_haircut_bps` (default `0` bps, range `0..=10_000`). If `transit_haircut_bps > 0`, the haircut is recorded as an unrealized markdown (reducing $T$ and `net_nav`, while keeping face principal $P^{\text{rem}}_p$ unchanged).
+> - `verified_nav` **always excludes** $T$ entirely so depositors can immediately compare verified equity against total equity.
+> - Once `now >= pos.deadline_ms` without verified destination/return confirmation, the position **must** transition to `RecoveryPending`, moving its `carry_value` from $T$ into $U_{\text{carry}}$ and adding $P^{\text{rem}}_p$ to $E_{\text{exp}}$, **freezing new outbound allocations** until resolved or written down via timelocked governance.
+
+> **Rule — Impaired carrying value vs. face exposure (Issue 4):** Never conflate $E_{\text{exp}}$ (face-value remaining principal) with $U_{\text{carry}}$ (recognized book value in `Disputed` / `PartiallyRecovered` / `RecoveryPending`). While any position is in `Disputed` / `RecoveryPending`, new outbound allocations are frozen, and the UI displays `verified_nav`, `impaired_carry_value`, and `disputed_principal_exposure` side by side.
 
 ### 3.2 Share Conversion & Rounding Rules
 
@@ -171,21 +182,24 @@ Every `Position` stores:
 - `dest_received_verified: u128` — verified USDC received at destination executor.
 - `dest_deposited_verified: u128` — verified USDC supplied to the lending market (and lending share tokens received).
 - `dest_withdrawn_verified: u128` — cumulative verified USDC redeemed from the lending market.
-- `principal_returned: u128` — cumulative USDC principal verified back in NEAR vault.
+- `principal_returned: u128` — cumulative USDC principal actually returned and verified on NEAR.
+- `principal_cancelled: u128` — cumulative outbound principal reverted without ever leaving NEAR (e.g., failed `ft_transfer` in `OutboundPending -> Failed`; distinct from `principal_returned`).
 - `principal_written_off: u128` — cumulative realized principal loss written off.
-- `realized_profit: u128` — cumulative verified profit above `principal_initial`.
-- `realized_loss: u128` — cumulative verified loss below `principal_initial`.
-- `carry_value: u128` — current contribution of this position to $T$ or $V$ (always `0` in terminal states).
+- `realized_profit: u128` — cumulative verified nominal profit above `principal_initial`.
+- `realized_loss: u128` — cumulative verified nominal loss below `principal_initial`.
+- `unrealized_pnl_cum: i128` — cumulative unrealized markdowns/markups already applied to `carry_value` (satisfies $C_p = P^{\text{rem}}_p + U_{\text{pnl},p}$ while non-terminal, and `0` when terminal).
+- `carry_value: u128` — current contribution of this position to exactly one bucket: $T$ (`OutboundPending`, `Returning`, `Settling`), $V$ (`Received`, `Invested`, `Active`, `UnwindPending`), or $U_{\text{carry}}$ (`Disputed`, `PartiallyRecovered`, `RecoveryPending`). Always `0` in `Created` and terminal states.
 - `execution_fees_observed: u128` — cumulative observed bridge/swap/gas fees (informational breakdown; already reflected in net returned amount).
 - `daily_bucket: u64` — UTC day bucket when `outbound_execution_id` consumed `daily_cap`.
 - `created_at_ms: u64`, `updated_at_ms: u64`, `deadline_ms: u64`.
 - `active_settlement_execution_id: Option<u64>` — per-position lock preventing concurrent settlement races.
+- `proof_mode: ProofMode` — explicit verification level of the latest external-chain state (`TrustedRelayer`, `AttestedQuorum`, or `CryptographicProof`).
 - `source_tx_refs: Vec<String>`, `dest_tx_refs: Vec<String>`.
 
-Derived invariant per position:
+Derived invariant per position (Issue 3):
 
 $$
-P^{\text{rem}}_p = \text{principal\_initial} - \text{principal\_returned} - \text{principal\_written\_off} \ge 0
+P^{\text{rem}}_p = \text{principal\_initial} - \text{principal\_returned} - \text{principal\_cancelled} - \text{principal\_written\_off} \ge 0
 $$
 
 ### 4.2 Allowed State Transitions
@@ -205,18 +219,18 @@ RecoveryPending    ──▶ Received / Returning / PartiallyRecovered / LossRec
 | --- | --- | --- | --- | --- | --- |
 | *(none)* | `Created` | `authorize_position` (Agent) | `!paused`, `agent_enabled`, market allowlisted, `amount <= I_free - B_buf`, caps & concurrency OK, valid MPC address | Assign `position_id`, `execution_id`; record `daily_bucket` | Expire if not funded before deadline |
 | `Created` | `OutboundPending` | `dispatch_outbound` (Agent / internal atomic step) | `outbound_lock == None`; quote & `min_out` valid | `I -= amount`, `I_free -= amount`, `T += amount`, `carry_value = amount`, `daily_moved += amount`; set `outbound_lock = Some(exec_id)` | Promise failure triggers callback |
-| `OutboundPending` | `Failed` | `on_rebalance_out` (`#[private]` callback) | `exec_id` matches `outbound_lock`, `promise_result == Failed` | `I += amount`, `T -= amount`, `carry_value = 0`; decrement `daily_moved` **only if** `current_day() == pos.daily_bucket`; clear `outbound_lock` | If callback never runs: `RecoveryPending`, never auto-discard |
+| `OutboundPending` | `Failed` | `on_rebalance_out` (`#[private]` callback) | `exec_id` matches `outbound_lock`, `promise_result == Failed` | `I += amount`, `T -= carry_value`, `principal_cancelled = amount`, `carry_value = 0`, `unrealized_pnl_cum = 0` (`P_rem = 0`); decrement `daily_moved` **only if** `current_day() == pos.daily_bucket`; clear `outbound_lock`; remove from `active_position_ids` | If callback never runs: `RecoveryPending`, never auto-discard |
 | `OutboundPending` | `OutboundPending` *(confirmed sent)* | `on_rebalance_out` (`#[private]` callback) | `exec_id` matches, `promise_result == Success` | Mark `near_transfer_confirmed = true`; clear `outbound_lock` | Awaits destination receipt; **cannot** jump to `Closed` |
-| `OutboundPending` | `Received` | `confirm_destination_receipt` (Verifier / Coordinator) | Evidence key unused; verified EVM receipt matches `execution_id`, `evm_controller`, `token`, `amount >= min_out_dest` | `T -= carry_before`; `V += verified_amount`; recognize outbound swap/bridge delta (`carry_before - verified_amount` as `unrealized`/execution cost if conservative, or keep `carry_value = verified_amount`); mark evidence key used | If `verified_amount < min_out_dest`: transition to `Disputed` + alert |
-| `Received` | `Invested` | `confirm_investment` (Verifier / Coordinator) | Evidence key unused; supply tx into exact `(chain_id, protocol_id, market_id)` verified | Record `dest_deposited_verified`, lending share balance; update `carry_value` | If stuck past SLA -> `RecoveryPending` |
-| `Invested` | `Active` | `activate_position` / `update_valuation` (Verifier) | Market healthy & valuation receipt valid | Update `V` delta to verified mark (only if proof mode allows unrealized gains; otherwise keep cost basis) | Stale valuation freezes new entries |
+| `OutboundPending` | `Received` | `confirm_destination_receipt` (Verifier / Coordinator) | Evidence key unused & finality met; verified EVM receipt matches `execution_id`, `evm_controller`, `token`, `amount >= min_out_dest` | `T -= carry_before`; `V += verified_amount`; record `unrealized_pnl_cum += (verified_amount - carry_before)`; `carry_value = verified_amount`; mark evidence `Consumed` | If `verified_amount < min_out_dest`: transition to `Disputed` + alert |
+| `Received` | `Invested` | `confirm_investment` (Verifier / Coordinator) | Evidence key unused & finality met; supply tx into exact `(chain_id, protocol_id, market_id)` verified | Record `dest_deposited_verified`, lending share balance; update `carry_value` & `unrealized_pnl_cum` | If stuck past SLA -> `RecoveryPending` |
+| `Invested` | `Active` | `activate_position` / `update_valuation` (Verifier) | Market healthy & valuation receipt valid | Update `V` delta & `unrealized_pnl_cum` to verified mark (only if proof mode allows unrealized gains; otherwise keep cost basis) | Stale valuation freezes new entries |
 | `Active` | `UnwindPending` | `request_unwind` (Agent) | Position healthy or forced by withdrawal/risk policy | Record unwind `execution_id` and `deadline_ms` | Timeout -> `RecoveryPending` |
-| `UnwindPending` | `Returning` | `confirm_unwind_and_return` (Verifier) | Evidence key unused; withdraw tx + cross-chain return initiation verified | Record `dest_withdrawn_verified`; move `carry_value` from `V` to `T` | If `dest_withdrawn < principal_remaining`, flag potential loss |
-| `Returning` | `Settling` | `begin_settlement` (Agent / Verifier) | `active_settlement_execution_id == None`; settlement `execution_id` + evidence key unused | Set `active_settlement_execution_id = Some(exec_id)` | Rejects concurrent settlement on same `position_id` |
-| `Settling` | `Closed` / `PartiallyRecovered` / `LossRecognized` | `on_settle_position` (`#[private]`) | Verified attributed amount `actual_returned` confirmed on NEAR | See Section 5 exact formulas; clear lock; mark evidence key used; increment `current_epoch_id` | On callback failure: clear lock, keep position in `Returning`/`PartiallyRecovered` |
-| Any non-terminal | `RecoveryPending` | `flag_recovery_pending` (Guardian / Verifier / Agent after `deadline_ms`) | `now >= deadline_ms` or confirmed incident | Move `carry_value` out of `V` into `U_exp`; **freeze new outbound allocations** | Awaits recovery or timelocked `recognize_loss` |
-| Any non-terminal | `Disputed` | `flag_disputed` (Guardian / Verifier) | Conflicting evidence or reconciliation mismatch > tolerance | Move `carry_value` into `U_exp`; **freeze new outbound allocations** | Manual/multisig review required |
-| `PartiallyRecovered` / `RecoveryPending` / `Disputed` | `LossRecognized` | `execute_loss_writeoff` (Multisig after timelock) | Proposal approved & ETA elapsed; remaining recovery exhausted | Write off `loss = P_rem`; `realized_loss += loss`; `principal_written_off += loss`; `U_exp -= carry`; `carry_value = 0`; preserve permanent record | Terminal; never erases prior audit trail |
+| `UnwindPending` | `Returning` | `confirm_unwind_and_return` (Verifier) | Evidence key unused & finality met; withdraw tx + cross-chain return initiation verified | Record `dest_withdrawn_verified`; move `carry_value` from `V` to `T` | If `dest_withdrawn < principal_remaining`, flag potential loss |
+| `Returning` / `PartiallyRecovered` | `Settling` | `begin_settlement` (Agent / Verifier) | `active_settlement_execution_id == None`; `evidence_key` **not in `Reserved` or `Consumed`** | **Atomically reserve `evidence_key` as `EvidenceStatus::Reserved`**; set `active_settlement_execution_id = Some(exec_id)`; if coming from `PartiallyRecovered`, move `carry_value` from $U_{\text{carry}}$ to $T$ (Issue 1 — position stays accounted in $T$ throughout `Settling`!) | Rejects concurrent settlement & cross-position evidence replay |
+| `Settling` | `Closed` / `PartiallyRecovered` / `LossRecognized` | `on_settle_position` (`#[private]`) | Verified attributed amount `actual_returned` confirmed on NEAR | See Section 5 exact formulas; finalize `evidence_key` to `Consumed`; clear lock; increment `current_epoch_id` | On callback failure: **release `Reserved` evidence key**, clear lock, restore position to `Returning`/`PartiallyRecovered` (and bucket $T$/$U_{\text{carry}}$) |
+| Any non-terminal | `RecoveryPending` | `flag_recovery_pending` (Guardian / Verifier / Agent after `deadline_ms`) | `now >= deadline_ms` or confirmed incident | Move `carry_value` out of prior bucket ($T$ or $V$) into $U_{\text{carry}}$; add $P^{\text{rem}}_p$ to $E_{\text{exp}}$; **freeze new outbound allocations** | Awaits recovery or timelocked `recognize_loss` |
+| Any non-terminal | `Disputed` | `flag_disputed` (Guardian / Verifier) | Conflicting evidence, reorg, or reconciliation mismatch > tolerance | Move `carry_value` out of prior bucket ($T$ or $V$) into $U_{\text{carry}}$; add $P^{\text{rem}}_p$ to $E_{\text{exp}}$; **freeze new outbound allocations** | Manual/multisig review required |
+| `PartiallyRecovered` / `RecoveryPending` / `Disputed` | `LossRecognized` | `execute_loss_writeoff` (Multisig after timelock) | Proposal approved & ETA elapsed; remaining recovery exhausted | Write off `loss = P_rem`; `realized_loss += loss`; `principal_written_off += loss`; `U_carry -= carry_before`; `E_exp -= P_rem`; `unrealized_pnl_cum = 0`; `carry_value = 0`; remove from `active_position_ids`; preserve permanent record | Terminal; never erases prior audit trail |
 
 > **Forbidden Transition:** No transition may jump directly from `OutboundPending` to `Closed` based on an off-chain HTTP API status (`SUCCESS`). A direct return/refund without investing must still provide verified NEAR receipt attribution (`actual_returned`) and settle through `Settling` -> `Closed` / `PartiallyRecovered` / `LossRecognized`.
 
@@ -239,60 +253,63 @@ This is unsafe when multiple positions are open, when a refund overlaps a return
 1. **Primary (Preferred):** Return legs arrive via `ft_transfer_call` with structured memo/msg `{ "kind": "settlement", "position_id": <u64>, "execution_id": <u64>, "evidence_id": "<hash>", "is_final": <bool> }`. The `token` contract guarantees exact `amount` arrived in that receipt — zero ambiguity with concurrent returns or donations.
 2. **Fallback (When 1Click uses plain `ft_transfer` to recipient):** The Vault maintains a **verified settlement attestation** (or relayer/proof submission) recording exact `(position_id, execution_id, evidence_key, expected_amount, source_tx_hash)` AND asserts `ft_balance_of(vault) - (I + already_reserved_returns) >= expected_amount` before attributing **at most** `expected_amount` (never sweeping arbitrary excess surplus into a single position's yield!).
 
-### 5.2 Exact Settlement Equations
+### 5.2 Exact Settlement Equations (Mark-to-Settlement Safe — Issues 4 & 5)
 
-Let position $p$ have remaining principal $P^{\text{rem}} = \text{principal\_initial} - \text{principal\_returned} - \text{principal\_written\_off}$ and current carried value $C_p$ (contributing to $T$ or $V$ or $U_{\text{exp}}$). Upon a verified attributed return of $a > 0$ with finality flag `is_final`:
+Let position $p$ have:
+- Remaining principal $P^{\text{rem}} = P^{\text{initial}} - P^{\text{returned}} - P^{\text{cancelled}} - P^{\text{written\_off}}$
+- Prior carrying value $C_{\text{before}}$ (held in $T$ during `Settling`)
+- Prior cumulative unrealized P&L $U_{\text{before}} = C_{\text{before}} - P^{\text{rem}}$
 
-#### Case A — Profitable Final Return (`is_final == true`, $a > P^{\text{rem}}$)
-- $\text{profit} = a - P^{\text{rem}}$
-- `principal_returned` $\mathrel{+}= P^{\text{rem}}$
-- `realized_profit` $\mathrel{+}= \text{profit}$
-- $I \mathrel{+}= a$
-- Remove $C_p$ from its bucket ($T$, $V$, or $U_{\text{exp}}$); set `carry_value = 0`
-- $\Delta \text{NAV}_{\text{net}} = a - C_p$ (equals $+\text{profit}$ when $C_p = P^{\text{rem}}$)
-- `status = Closed`; remove $p$ from `active_position_ids`; `current_epoch_id += 1`
+**Cost-basis allocation rule for partial returns:** VaultPilot v1 uses **principal-first** (conservative): non-final partial returns reduce remaining principal $P^{\text{rem}}$ dollar-for-dollar before any profit is recognized. No profit is recognized until `is_final == true` (or cumulative returned exceeds `principal_initial`, which requires `is_final == true`).
 
-#### Case B — Break-Even Final Return (`is_final == true`, $a = P^{\text{rem}}$)
-- `principal_returned` $\mathrel{+}= a$
-- $I \mathrel{+}= a$; remove $C_p$ from bucket; set `carry_value = 0`
-- $\Delta \text{NAV}_{\text{net}} = a - C_p$ (equals `0` when $C_p = P^{\text{rem}}$)
-- `status = Closed`; remove $p$ from `active_position_ids`; `current_epoch_id += 1`
+Upon a verified attributed return of $a > 0$ with finality flag `is_final`:
 
-#### Case C — Loss-Bearing Final Return (`is_final == true`, $0 < a < P^{\text{rem}}$)
-- $\text{loss} = P^{\text{rem}} - a$
-- `principal_returned` $\mathrel{+}= a$
-- `principal_written_off` $\mathrel{+}= \text{loss}$
-- `realized_loss` $\mathrel{+}= \text{loss}$
-- $I \mathrel{+}= a$; remove $C_p$ from bucket; set `carry_value = 0`
-- $\Delta \text{NAV}_{\text{net}} = a - C_p$ (equals $-\text{loss}$ when $C_p = P^{\text{rem}}$)
-- `status = LossRecognized`; remove $p$ from `active_position_ids`; `current_epoch_id += 1`
+- **Final settlement (`is_final == true`):**
+  - Remove $C_{\text{before}}$ from $T$ (and remove $P^{\text{rem}}$ from $E_{\text{exp}}$ if returning from `PartiallyRecovered`/`Disputed`/`RecoveryPending`).
+  - Credit $I \mathrel{+}= a$.
+  - **Nominal realized P&L:** $\text{pnl}_{\text{real}} = a - P^{\text{rem}}$.
+    - If $a > P^{\text{rem}}$: `principal_returned += P_rem`, `realized_profit += (a - P_rem)`, `status = Closed`.
+    - If $a == P^{\text{rem}}$: `principal_returned += a`, `status = Closed`.
+    - If $0 < a < P^{\text{rem}}$: `principal_returned += a`, `principal_written_off += (P_rem - a)`, `realized_loss += (P_rem - a)`, `status = LossRecognized`.
+  - **Unrealized P&L reclassification:** $\text{unrealized\_reclassified} = P^{\text{rem}} - C_{\text{before}} = -U_{\text{before}}$.
+  - Set `carry_value = 0`, `unrealized_pnl_cum = 0`, remove $p$ from `active_position_ids`, `current_epoch_id += 1`.
+  - **Exact incremental NAV identity (never double-counts prior markdowns!):**
+    $$
+    \Delta \text{NAV}_{\text{net}} = a - C_{\text{before}} = \text{pnl}_{\text{real}} + \text{unrealized\_reclassified}
+    $$
+  - *Example (Issue 5):* $P^{\text{rem}} = 100$, already marked down to $C_{\text{before}} = 80$ ($U_{\text{before}} = -20$), final return $a = 90$:
+    - Nominal `realized_loss` = $100 - 90 = 10$ ($\text{pnl}_{\text{real}} = -10$)
+    - `unrealized_reclassified` = $100 - 80 = +20$
+    - $\Delta \text{NAV}_{\text{net}} = 90 - 80 = +10$ (exact match: $-10 + 20 = +10$; the `20` loss was NOT deducted twice!).
 
-#### Case D — Partial Return (`is_final == false`, $0 < a < P^{\text{rem}}$)
-- `principal_returned` $\mathrel{+}= a$
-- $I \mathrel{+}= a$
-- $\text{carry\_reduction} = \min(C_p, a)$
-- Subtract `carry_reduction` from bucket ($T$, $V$, or $U_{\text{exp}}$) and from `carry_value`
-- $\Delta \text{NAV}_{\text{net}} = a - \text{carry\_reduction}$ (equals `0` when $C_p \ge a$)
-- `status = PartiallyRecovered`; position **stays** in `active_position_ids` until residual $P^{\text{rem}} = 0$
+- **Partial return (`is_final == false`, $0 < a < P^{\text{rem}}$):**
+  - Remove $C_{\text{before}}$ from $T$.
+  - Credit $I \mathrel{+}= a$; `principal_returned += a`; new $P^{\text{rem}}_{\text{new}} = P^{\text{rem}} - a$.
+  - Carry reduction: $c_{\text{red}} = \min(C_{\text{before}}, a)$; new `carry_value` $C_{\text{after}} = C_{\text{before}} - c_{\text{red}}$.
+  - Place $C_{\text{after}}$ into **$U_{\text{carry}}$** and add $P^{\text{rem}}_{\text{new}}$ to **$E_{\text{exp}}$** (Issue 4 — consistent bucket assignment!).
+  - Update `unrealized_pnl_cum = C_after - P_rem_new`.
+  - **Incremental NAV change:** $\Delta \text{NAV}_{\text{net}} = a - c_{\text{red}}$ (`0` whenever $C_{\text{before}} \ge a$; positive excess only if prior markdown had pushed $C_{\text{before}} < a$).
+  - Set `status = PartiallyRecovered`; position **stays** in `active_position_ids`.
 
-#### Case E — Partial Return With Over-Return (`is_final == false`, $a \ge P^{\text{rem}}$)
-- Treat principal as fully repaid (`principal_returned += P_rem`), excess `a - P_rem` as `realized_profit`, keep `is_final` check strict or auto-close to `Closed` (recommended: **auto-require `is_final = true` when $a \ge P^{\text{rem}}$** so the caller cannot leave a zero-principal position open).
+- **Partial return with over-return (`is_final == false`, $a \ge P^{\text{rem}}$):**
+  - **Reject** and require `is_final = true` so a zero-principal position cannot remain open in `PartiallyRecovered`.
 
-#### Case F — Zero Return / Expired Recovery
-- Reject `actual_returned == 0` in settlement; transition to `RecoveryPending` past SLA.
-- Only timelocked multisig governance (`execute_loss_writeoff`) may write off residual $P^{\text{rem}}$ (`realized_loss += P_rem`, `principal_written_off += P_rem`, `carry_value = 0`, `status = LossRecognized`).
-- Late recovery after `LossRecognized` is permitted **only** via an explicit `record_late_recovery(position_id, execution_id, evidence_id, amount)` crediting $I$ and reducing net loss / recording recovery profit — never mutating historical `principal_written_off`.
+- **Zero return / expired recovery:**
+  - Reject `actual_returned == 0` in settlement; transition to `RecoveryPending` past SLA.
+  - Only timelocked multisig governance (`execute_loss_writeoff`) may write off residual $P^{\text{rem}}$ (`realized_loss += P_rem`, `principal_written_off += P_rem`, `U_carry -= C_before`, `E_exp -= P_rem`, `carry_value = 0`, `unrealized_pnl_cum = 0`, `status = LossRecognized`).
+  - Late recovery after `LossRecognized` is permitted **only** via an explicit `record_late_recovery(position_id, execution_id, evidence_id, amount)` crediting $I$ and recording recovery profit — never mutating historical `principal_written_off`.
 
 ### 5.3 Worked Numerical Verification
 
-| Scenario | Before ($I_{\text{free}}, T, V, U_{\text{exp}}, L_{\text{claim}}, S_{\text{total}}$) | Event | After ($I_{\text{free}}, T, V, U_{\text{exp}}, L_{\text{claim}}, S_{\text{total}}$) | $\text{NAV}_{\text{net}}$ | Realized P&L |
+| Scenario | Before ($I_{\text{free}}, T, V, U_{\text{carry}}, E_{\text{exp}}, S_{\text{total}}$) | Event | After ($I_{\text{free}}, T, V, U_{\text{carry}}, E_{\text{exp}}, S_{\text{total}}$) | $\Delta \text{NAV}_{\text{net}}$ | Realized P&L / Unr. Reclass. |
 | --- | --- | --- | --- | --- | --- |
-| 1. Profit | `(0, 0, 1000, 0, 0, 1000)` | Pos #1 returns `1050` (`final=true`) | `(1050, 0, 0, 0, 0, 1000)` | `1000 -> 1050` | `+50` |
-| 2. Loss | `(0, 0, 1000, 0, 0, 1000)` | Pos #1 returns `950` (`final=true`) | `(950, 0, 0, 0, 0, 1000)` | `1000 -> 950` | `-50` |
-| 3a. Partial | `(200, 0, 1800, 0, 0, 2000)` (Pos #1=`1000`, Pos #2=`800`) | Pos #1 returns `400` (`final=false`) | `(600, 0, 1400, 0, 0, 2000)` (Pos #1 rem=`600`, Pos #2=`800`) | `2000 -> 2000` | `0` |
-| 3b. Partial Final | `(600, 0, 1400, 0, 0, 2000)` | Pos #1 returns `620` (`final=true`) | `(1220, 0, 800, 0, 0, 2000)` (Pos #1 closed, Pos #2=`800`) | `2000 -> 2020` | `+20` |
-| 4. Concurrent | `(0, 0, 1500, 0, 0, 1500)` (Pos #1=`1000`, Pos #2=`500`) | Pos #1=`1050` (`final`), Pos #2=`490` (`final`) | `(1540, 0, 0, 0, 0, 1500)` | `1500 -> 1540` | `+50, -10` (net `+40`) |
-| 5. Direct Donation | `(200, 0, 1000, 0, 0, 1200)` | Unknown sender `ft_transfer(500)` | `I_free=200`, `U_unattr=500`, `V=1000` | `1200 -> 1200` | `0` (cannot claim as yield) |
+| 1. Profit | `(0, 1000, 0, 0, 0, 1000)` | Pos #1 returns `1050` (`final=true`, $P^{\text{rem}}=1000$) | `(1050, 0, 0, 0, 0, 1000)` | `+50` (`1000→1050`) | `+50` / `0` |
+| 2. Loss (no prior mark) | `(0, 1000, 0, 0, 0, 1000)` | Pos #1 returns `950` (`final=true`, $P^{\text{rem}}=1000$) | `(950, 0, 0, 0, 0, 1000)` | `-50` (`1000→950`) | `-50` / `0` |
+| 3. Loss (marked down) | `(0, 80, 0, 0, 0, 100)` ($P^{\text{rem}}=100, C=80, U=-20$) | Pos #1 returns `90` (`final=true`) | `(90, 0, 0, 0, 0, 100)` | `+10` (`80→90`) | `-10` / `+20` |
+| 4a. Partial | `(200, 1000, 800, 0, 0, 2000)` (Pos #1=`1000`, Pos #2=`800`) | Pos #1 returns `400` (`final=false`) | `(600, 0, 800, 600, 600, 2000)` (Pos #1 in `PartiallyRecovered`) | `0` (`2000→2000`) | `0` / `0` |
+| 4b. Partial Final | `(600, 600, 800, 0, 0, 2000)` *(after `begin_settlement` moved Pos #1 to `T`)* | Pos #1 returns `620` (`final=true`) | `(1220, 0, 800, 0, 0, 2000)` (Pos #1 closed, Pos #2=`800`) | `+20` (`2000→2020`) | `+20` / `0` |
+| 5. Concurrent | `(0, 1500, 0, 0, 0, 1500)` (Pos #1=`1000`, Pos #2=`500`) | Pos #1=`1050` (`final`), Pos #2=`490` (`final`) | `(1540, 0, 0, 0, 0, 1500)` | `+40` (`1500→1540`) | `+50, -10` / `0` |
+| 6. Direct Donation | `(200, 0, 1000, 0, 0, 1200)` | Unknown sender `ft_transfer(500)` | `I_free=200`, `U_unattr=500`, `V=1000` | `0` (`1200→1200`) | `0` (excluded from NAV) |
 
 ---
 
@@ -303,7 +320,10 @@ Every mutating settlement, callback, or cross-chain receipt handler must enforce
 1. **Position state check:** `require!(pos.status.is_active_or_settling())`. Reject immediately if `status` is `Closed`, `Failed`, or `LossRecognized`. (Closes the existing bug in `contracts/src/lib.rs:776-786` where closed positions remain in `self.positions` and can be settled repeatedly.)
 2. **Active registry membership check:** `require!(self.active_position_ids.contains(&position_id))`. Remove the fallback that sets `required_principal = self.deployed_assets` when `pos` is `None` (`contracts/src/lib.rs:777-781`).
 3. **Per-position execution lock:** Reject `begin_settlement` if `active_settlement_execution_id.is_some()`. Clear lock in the `#[private]` callback for both success and failure branches **only if** the callback's `execution_id` matches the active lock.
-4. **Permanent evidence registry:** Reject if `processed_evidence.contains_key(&evidence_key)`. Insert `evidence_key -> execution_id` atomically when the settlement is committed (never before promise resolution succeeds, unless reverted on failure).
+4. **Atomic evidence reservation before async settlement (Issue 6):** Store `processed_evidence: LookupMap<String, EvidenceRecord>` with states:
+   - `Reserved { execution_id, position_id, reserved_at_ms }` — inserted **atomically at `begin_settlement`** (before any async promise executes!). Reject if key exists in `Reserved` **or** `Consumed`, preventing the same receipt from racing across two different positions concurrently.
+   - `Consumed { execution_id, position_id, consumed_at_ms }` — transitioned permanently upon successful settlement commit.
+   - Release (`remove`) **only** when the callback proves the settlement promise failed and state was fully reverted (or via timelocked governance after proving the transfer did not settle).
 5. **Callback identity & UTC bucket check:** In `on_rebalance_out`, match `outbound_lock == Some(execution_id)` and rollback `daily_moved` **only if** `current_day() == pos.daily_bucket` (prevents subtracting yesterday's reverted move from today's daily cap).
 
 ---
@@ -355,9 +375,9 @@ Pending (floating shares) ──▶ Finalized / Claimable (shares burned, USDC s
 
 4. **Claim (`claim_withdrawal(withdrawal_id)`):**
    - Requires `ticket.status == Claimable` and `caller == ticket.account_id`.
-   - Deducts `assets = ticket.assets_allocated` from `I`, `I_res`, and `L_claim` (so `NAV_net` and `total_shares` do **not** change at claim time!).
-   - Marks ticket `Claiming` (or stores pending claim record) and sends `ft_transfer(caller, assets)` chained to `on_claim_withdrawal(withdrawal_id, assets)`.
-   - On `PromiseResult::Failed`: restores `I += assets`, `I_res += assets`, `L_claim += assets`, and restores `ticket.status = Claimable` **with original `requested_at_ms`, `epoch_id`, and `assets_allocated` preserved**.
+   - Deducts `assets = ticket.assets_allocated` from `I`, `I_res`, and `L_claim` (so `NAV_net` and `total_shares` do **not** change at claim time!), adds `payouts_in_flight += assets`, sets `ticket.status = Claiming`, and sends `ft_transfer(caller, assets)` chained to `on_claim_withdrawal(withdrawal_id, assets)`.
+   - On `PromiseResult::Successful`: `payouts_in_flight -= assets`, `ticket.status = Claimed`.
+   - On `PromiseResult::Failed`: `payouts_in_flight -= assets`, restores `I += assets`, `I_res += assets`, `L_claim += assets`, and restores `ticket.status = Claimable` **with original `requested_at_ms`, `epoch_id`, and `assets_allocated` preserved**.
 
 5. **Instant `withdraw(shares)` Interaction Rule:**
    - Instant `withdraw(shares)` is permitted **only** when the FIFO queue has no `Pending` tickets (`queued_shares == 0`) **and** `assets <= I_free`.
@@ -419,13 +439,17 @@ pub struct CrossChainEvidence {
 }
 ```
 
-### 8.3 Verification Modes & Trust Assumptions
+### 8.3 Verification Modes, Block Finality & Reorg Policy
 
 | Mode | How NEAR Validates Destination State | Primary Risk | Production Gate |
 | --- | --- | --- | --- |
 | `TrustedRelayer` | Single authorized operator submits `CrossChainEvidence` | Compromised relayer can forge profit/receipts | Testnet / internal dry-run only |
 | `AttestedQuorum` | $M$-of-$N$ independent attestors sign EIP-712 / Ed25519 evidence digest + challenge window | Collusion of $M$ signers | Restricted mainnet beta with low cap & dispute window |
 | `CryptographicProof` | On-chain verification of destination state/event proof (light client / ZK / messaging bridge) | Bridge/verifier contract bug | Target architecture for scaled mainnet TVL |
+
+- **Block finality requirement:** Evidence from EVM chains **must not** be submitted or accepted until the containing block reaches the configured finality threshold (e.g., L1-finalized epoch or chain-specific safe confirmation depth; `block_number` and `block_hash` alone do not guarantee finality).
+- **Reorganization handling:** If a previously observed receipt disappears or its block hash changes during reconciliation, immediately transition the affected position to `Disputed`, move its `carry_value` to $U_{\text{carry}}$, add $P^{\text{rem}}_p$ to $E_{\text{exp}}$, **freeze new outbound allocations**, and alert operators.
+- **UI proof-mode transparency:** Every cross-chain position displayed in the dashboard must explicitly surface its `proof_mode` (`TrustedRelayer`, `AttestedQuorum`, or `CryptographicProof`). The UI must **never** present all three as equivalent green verification badges.
 
 ### 8.4 Continuous Reconciliation Loop & Freeze Trigger
 
@@ -449,13 +473,13 @@ Every PR modifying `contracts/` must prove these invariants under unit, Sandbox,
 | `INV-1` | Share conservation | $S_{\text{total}} = \sum_{u} S_{\text{user}}(u) + S_{\text{queued}}$ |
 | `INV-2` | Queue share conservation | $S_{\text{queued}} = \sum_{t \in \text{Pending}} t.\text{shares}$ |
 | `INV-3` | Physical token solvency | $\text{ft\_balance\_of}(\text{vault}) \ge I = I_{\text{free}} + I_{\text{res}}$ |
-| `INV-4` | Withdrawal backing | $I_{\text{res}} = L_{\text{claim}} = \sum_{t \in \text{Claimable} \cup \text{Claiming}} t.\text{assets\_allocated}$ |
-| `INV-5` | No double-counting | Each asset unit belongs to exactly one of: $I_{\text{free}}$, $I_{\text{res}}$, $T_p$, $V_p$, or $U_{\text{exp},p}$ |
+| `INV-4` | Withdrawal backing | $I_{\text{res}} = L_{\text{claim}} = \sum_{t \in \text{Claimable}} t.\text{assets\_allocated}$ (while $P_{\text{flight}} = \sum_{t \in \text{Claiming}} t.\text{assets\_allocated}$ is tracked separately) |
+| `INV-5` | No double-counting | Each asset unit belongs to exactly one of: $I_{\text{free}}$, $I_{\text{res}}$, $T_p$ (`OutboundPending`/`Returning`/`Settling`), $V_p$ (`Received`/`Invested`/`Active`/`UnwindPending`), $U_{\text{carry},p}$ (`Disputed`/`PartiallyRecovered`/`RecoveryPending`), or $P_{\text{flight}}$ |
 | `INV-6` | Position uniqueness | All `position_id` in `active_position_ids` are unique and map to non-terminal `Position` records |
-| `INV-7` | Principal conservation | For every position $p$: $P^{\text{initial}}_p = P^{\text{returned}}_p + P^{\text{written\_off}}_p + P^{\text{rem}}_p$ |
+| `INV-7` | Principal conservation | For every position $p$: $P^{\text{initial}}_p = P^{\text{returned}}_p + P^{\text{cancelled}}_p + P^{\text{written\_off}}_p + P^{\text{rem}}_p$ |
 | `INV-8` | Terminal zero carry | For every $p \in \{\text{Closed}, \text{Failed}, \text{LossRecognized}\}$: $P^{\text{rem}}_p = 0 \land C_p = 0$ |
-| `INV-9` | No duplicate settlement | No `evidence_key` can be consumed twice; no terminal `position_id` can accept a non-recovery settlement |
-| `INV-10` | Loss reduces NAV | Any realized loss $\ell > 0$ strictly reduces $\text{NAV}_{\text{net}}$ by $\ell$ (absent simultaneous gains/deposits) |
+| `INV-9` | No duplicate settlement | No `evidence_key` in `Reserved` or `Consumed` can be accepted for a second settlement; no terminal `position_id` can accept a non-recovery settlement |
+| `INV-10` | Mark-to-settlement conservation | On any settlement of position $p$ returning $a$, $\Delta \text{NAV}_{\text{net}} = a - C_{\text{removed}} = \text{pnl}_{\text{real}} + \text{unrealized\_reclassified}$ (reduces to $-\text{realized\_loss}$ when no prior unrealized mark exists) |
 | `INV-11` | Rounding favors vault | For any deposit $a$ followed immediately by full redemption of minted $s$: $\text{assets\_for\_shares}(s) \le a$ |
 | `INV-12` | Unattributed isolation | Direct `ft_transfer` donation $\delta > 0$ leaves $I$, $\text{NAV}_{\text{net}}$, and $P$ unchanged |
 | `INV-13` | Authorization boundary | Agent cannot alter policy, governance, signer, market allowlist, or withdraw user funds; direct `set_policy` removed |
@@ -490,8 +514,25 @@ Every PR modifying `contracts/` must prove these invariants under unit, Sandbox,
 
 ## 11. Implementation Sequence on `feat/production-accounting-v1`
 
-1. **PR 1 — Production Config & Governance Cleanup (P0):** Remove production mock inputs from `agent/src/config.ts` (keep isolated under test/dev fixtures); fix `agent/src/state.ts` circuit-breaker persistence; remove direct `set_policy` bypass; put `set_timelock_duration`, `set_mpc_signer`, and `set_max_active_positions` behind timelocked governance; align timelock duration between contract and UI.
-2. **PR 2 — Core Accounting & Position State Machine (P0/P1):** Split `contracts/src/` into `accounting/`, `positions/`, `withdrawals/`, `governance/`, and `policy.rs`. Implement monotonic IDs, `U256` share math, `PositionStatus` state machine, attributed settlement (`ft_transfer_call` memo + fallback check), partial returns, realized loss recognition, `processed_evidence` replay registry, and timelocked `execute_loss_writeoff`.
-3. **PR 3 — Two-Stage Withdrawal Queue (P1):** Refactor `withdrawals/` to strict FIFO `withdrawal_id` tickets with `Pending -> Claimable -> Claimed`, `I_res == L_claim` segregation, partial fills, queue-blocking guard on instant `withdraw`, and lossless revert metadata.
-4. **PR 4 — Sandbox, Adversarial & Invariant Tests (P1):** Add `near-workspaces` Sandbox integration tests plus fuzz/invariant suite verifying `INV-1` through `INV-14` and the attack checklist (inflation, donation, callback failure, duplicate settlement, concurrent returns, loss settlement, cross-day cap rollback, timelock bypass, queue starvation).
-5. **PR 5 — Real Chain Signatures Custody Verification (P0/P1):** Replace pseudo-derivation with MPC `derived_public_key` + secp256k1 keccak256 derivation and verify a live signed testnet EVM transaction before starting EVM executor or Morpho Blue integration.
+1. **PR 1 — Production Config & Governance Cleanup (P0):** Isolate/block production mock inputs in `agent/src/config.ts` and `agent/src/mock-return.ts`; fix `agent/src/state.ts` circuit-breaker persistence; remove direct `set_policy` bypass; gate `set_timelock_duration`, `set_mpc_signer`, `set_max_active_positions`, and `set_agent` behind timelocked governance; standardize `DEFAULT_TIMELOCK_DURATION_MS` (`48h` / `172_800_000` ms) and read actual value in UI; surface explicit `DEMO MODE` banner and clear disconnected wallet balances (`—`).
+2. **PR 2A — Accounting Buckets, Principal Fields, Lifecycle & Monotonic IDs (P0):** Split `contracts/src/` into `accounting/`, `positions/`, `governance/`, and `policy.rs`. Implement monotonic IDs, `U256` share math, `principal_cancelled`, `unrealized_pnl_cum`, disjoint NAV buckets ($I_{\text{free}}, I_{\text{res}}, T, V, U_{\text{carry}}, E_{\text{exp}}, P_{\text{flight}}$), `PositionStatus` state machine (incl. `Settling` in $T$), and same-day UTC bucket rollback.
+3. **PR 2B — Attributed Settlement, Partial Returns, Losses & Evidence Reservation (P0):** Implement attributed settlement (`ft_transfer_call` memo + fallback check), principal-first partial returns, mark-to-settlement conservation (`INV-10`), atomic `EvidenceStatus::Reserved -> Consumed` replay registry, and timelocked `execute_loss_writeoff`.
+4. **PR 3 — Two-Stage FIFO Withdrawal Queue & Claim Accounting (P1):** Refactor `withdrawals/` to strict FIFO `withdrawal_id` tickets (`Pending -> Claimable -> Claiming -> Claimed`), `I_res == L_claim` over `Claimable` only + `payouts_in_flight`, partial fills, instant-`withdraw` blocking while queued, and lossless revert metadata.
+5. **PR 4 — Sandbox, Adversarial & Invariant Tests (P1):** Add `near-workspaces` Sandbox integration tests plus fuzz/invariant suite verifying `INV-1` through `INV-14` and the red-team attack matrix (inflation, donation, callback failure, duplicate/raced evidence, concurrent returns, marked-down loss settlement, cross-day cap rollback, timelock bypass, queue starvation, agent restart).
+6. **PR 5 — Real Chain Signatures Custody Verification (P0/P1):** Replace pseudo-derivation with MPC `derived_public_key` + secp256k1 keccak256 derivation and verify a live signed testnet EVM transaction.
+7. **PR 6 — EVM Strategy Executor, Reconciliation & First Morpho Blue Market (Post-Foundations):** Minimal EVM executor with exact approvals, block-finality & reorg reconciliation, real Morpho Blue market data adapter, and honest read-model dashboard integration (separating user dashboard from Admin/Operator console with explicit `Verified`/`Pending`/`Unverified`/`Disputed`/`Stale`/`Simulated` data statuses).
+
+## 12. Frontend Read-Model & Data-Status Taxonomy
+
+React components must consume typed read models from `dashboard/src/services/` rather than calling raw contract methods directly. Every financial metric must carry one explicit data status:
+
+| Status | Meaning |
+| --- | --- |
+| `Verified` | Supported by the configured on-chain/cross-chain verification mode (shown alongside `proof_mode`) |
+| `Pending` | Transaction or execution is in flight and not yet confirmed |
+| `Unverified` | Observed off-chain or direct token inflow not accepted into verified accounting |
+| `Disputed` | Reconciliation discrepancy, reorg, or conflicting evidence; new allocations frozen |
+| `Stale` | Snapshot exceeds freshness SLA |
+| `Simulated` | Demo/local preview data only — must display a global `DEMO MODE` indicator |
+
+Do not display placeholder wallet balances while disconnected, unverified APY/Alpha claims, `"ERC-4626"` labels for non-ERC-4626 internal share accounting, `"48h"` hardcoded strings disconnected from contract state, or pseudo-MPC addresses as verified custody.
