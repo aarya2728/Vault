@@ -92,58 +92,69 @@ export default function App() {
     ? "Vault Paused"
     : summary?.agent_enabled === false
     ? "Agent Disabled"
-    : "Function-Call Key Active";
+    : demoMode
+    ? "Agent Key: Simulated"
+    : "Agent Enabled";
 
   return (
-    <div className="vp-shell">
+    <div className="vp-shell machined-bg">
       {/* Persistent Top Navigation Bar */}
       <header className="vp-navbar">
         <div className="vp-navbar-inner">
-          <div className="vp-brand-cluster">
-            <div className="vp-logo-box">
-              <ShieldCheckIcon width={17} height={17} />
+          <div className="vp-nav-left">
+            <div className="vp-brand-cluster">
+              <div className="vp-logo-box">
+                <ShieldCheckIcon width={15} height={15} />
+              </div>
+              {activeTab === "mpc" ? (
+                <div className="vp-brand-text">
+                  <span className="vp-brand-title">VaultPilot</span>
+                  <span className="vp-brand-sub">MPC Custody</span>
+                </div>
+              ) : (
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <span className="vp-brand-title">VaultPilot</span>
+                  <span className="vp-brand-badge">NEAR Intents</span>
+                </div>
+              )}
             </div>
-            {activeTab === "mpc" ? (
-              <div className="vp-brand-text">
-                <span className="vp-brand-title">VaultPilot</span>
-                <span className="vp-brand-sub">INSTITUTIONAL MPC</span>
-              </div>
-            ) : (
-              <div style={{ display: "flex", alignItems: "center", gap: "0.55rem" }}>
-                <span className="vp-brand-title">VaultPilot</span>
-                <span className="vp-brand-badge">NEAR INTENTS</span>
-              </div>
-            )}
-          </div>
 
-          <nav className="vp-nav-tabs" aria-label="Primary Navigation">
-            {[
-              { id: "overview", label: "Overview" },
-              { id: "yield", label: "Yield & Routing" },
-              { id: "mpc", label: "MPC Custody" },
-              { id: "audit", label: "Audit Log" },
-            ].map((tab) => {
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  className={`vp-nav-tab ${isActive ? "is-active" : ""}`}
-                  onClick={() => setActiveTab(tab.id as NavTab)}
-                >
-                  {isActive && <span className="vp-dot" />}
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </nav>
+            <nav className="vp-nav-tabs" aria-label="Primary Navigation">
+              {[
+                { id: "overview", label: "Overview" },
+                { id: "yield", label: "Yield & Routing" },
+                { id: "mpc", label: "MPC Custody" },
+                { id: "audit", label: "Audit Log" },
+              ].map((tab) => {
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    className={`vp-nav-tab ${isActive ? "is-active" : ""}`}
+                    onClick={() => setActiveTab(tab.id as NavTab)}
+                  >
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
 
           <div className="vp-nav-right">
             <span className="vp-status-pill">
-              <span className="vp-dot" />
+              <span className="status-dot live" />
               <span>{networkLabel}</span>
             </span>
-            <span className={`vp-status-pill ${summary?.paused ? "" : "is-emerald"}`}>
+            <span
+              className={`vp-status-pill ${
+                summary?.paused || summary?.agent_enabled === false
+                  ? "is-warn"
+                  : demoMode
+                  ? ""
+                  : "is-emerald"
+              }`}
+            >
               <KeyLinkIcon width={12} height={12} />
               <span>{keyStatusLabel}</span>
             </span>
@@ -154,6 +165,17 @@ export default function App() {
 
       {/* Main Content */}
       <main className="vp-main">
+        <div className="vp-rings" aria-hidden="true" />
+        {demoMode && (
+          <div role="status" className="vp-demo-banner">
+            <span>
+              DEMO MODE — Displaying simulated preview data. Connect a NEAR wallet and configure{" "}
+              <code>VITE_VAULT_CONTRACT</code> for live on-chain state.
+            </span>
+            <span className="vp-badge is-warn">SIMULATED</span>
+          </div>
+        )}
+
         {error && (
           <div className="vp-alert-warn" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <span>
@@ -169,7 +191,7 @@ export default function App() {
           <>
             {activeTab === "overview" && (
               <>
-                <VaultDashboardHero summary={summary} />
+                <VaultDashboardHero summary={summary} demo={demoMode} />
                 <div className="vp-grid-2">
                   <UserPosition
                     summary={summary}
@@ -256,9 +278,9 @@ export default function App() {
       <footer className="vp-footer">
         <div className="vp-footer-inner">
           <div style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
-            <ShieldOutlineIcon width={14} height={14} style={{ color: "var(--emerald-bright)" }} />
+            <ShieldOutlineIcon width={14} height={14} style={{ color: "var(--accent)" }} />
             <span>
-              Non-custodial MPC execution on NEAR. Real 1Click solver intents.
+              VaultPilot · Single-Asset NEP-141 Vault · NEAR Intents (Testnet / Unaudited)
             </span>
           </div>
 

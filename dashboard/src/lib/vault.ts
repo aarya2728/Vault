@@ -77,7 +77,9 @@ export interface VaultSummary {
   policy: Policy;
   current_epoch?: number;
   queued_shares?: Amount;
+  timelock_duration_ms?: number;
   pending_policy_proposal?: TimelockedPolicyProposal | null;
+  pending_param_proposal?: unknown;
   active_positions?: Position[];
   mpc_derived_address?: string;
 }

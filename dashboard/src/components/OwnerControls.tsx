@@ -150,11 +150,12 @@ export function OwnerControls({
       allowed_destination_assets: summary.policy.allowed_destination_assets,
     };
 
+    const timelockMs = summary.timelock_duration_ms ?? 172_800_000;
     if (demo) {
       setDemoProposal({
         policy: newPolicy,
         proposed_at_ms: Date.now(),
-        eta_ms: Date.now() + 48 * 3600 * 1000,
+        eta_ms: Date.now() + timelockMs,
         proposer: summary.owner,
       });
       setShowProposeForm(false);
@@ -184,20 +185,27 @@ export function OwnerControls({
     }
   }
 
+  const timelockHours = summary.timelock_duration_ms
+    ? Math.round(summary.timelock_duration_ms / 3_600_000)
+    : null;
+
   return (
-    <section className="vp-card">
+    <section className="vp-card vp-card-flush">
       <header className="vp-card-header">
         <div className="vp-card-title-row">
           <ShieldOutlineIcon width={16} height={16} style={{ color: "var(--muted)" }} />
           <span>Governance &amp; Timelock</span>
         </div>
-        <span className="vp-badge">48h Window</span>
+        <span className="vp-card-tag">
+          {timelockHours !== null ? `${timelockHours}h Window` : "Contract Window"}
+        </span>
       </header>
 
-      {error && <div className="vp-alert-error" style={{ marginBottom: "0.85rem", marginTop: 0 }}>{error}</div>}
+      <div className="vp-card-body">
+        {error && <div className="vp-alert-error" style={{ marginBottom: "14px", marginTop: 0 }}>{error}</div>}
 
-      {activeProposal ? (
-        <div className="vp-inset-panel" style={{ marginBottom: "0.9rem" }}>
+        {activeProposal ? (
+          <div className="vp-inset-panel is-warn" style={{ marginBottom: "14px" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "0.55rem" }}>
             <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", fontSize: "0.82rem", fontWeight: 600 }}>
               <ClockIcon width={14} height={14} style={{ color: "var(--amber-bright)" }} />
@@ -209,7 +217,7 @@ export function OwnerControls({
           </div>
 
           <p style={{ margin: "0 0 0.85rem", fontSize: "0.74rem", color: "var(--muted)", lineHeight: 1.45 }}>
-            Mandatory 48-hour timelock is enforcing community auditability. No unilateral owner re-allocations are technically permissible.
+            {timelockHours !== null ? `Mandatory ${timelockHours}-hour` : "Mandatory contract"} timelock enforces a public review window before policy updates can execute. Direct policy bypass has been removed.
           </p>
 
           <div className="vp-split-metrics">
@@ -316,9 +324,10 @@ export function OwnerControls({
         </button>
       </div>
 
-      <p className="mono" style={{ fontSize: "0.68rem", color: "var(--muted)", textAlign: "center", margin: "0.85rem 0 0" }}>
-        Multi-sig owner quorum: 3 of 4 verified signatures required.
+      <p className="mono" style={{ fontSize: "11px", color: "var(--muted)", textAlign: "center", margin: "14px 0 0" }}>
+        Single owner account ({summary.owner}) — multisig migration pending.
       </p>
+      </div>
     </section>
   );
 }

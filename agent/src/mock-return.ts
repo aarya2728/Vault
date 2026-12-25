@@ -12,6 +12,13 @@ import { loadState, saveState } from "./state.js";
  * vault, so `rebalance_in` can recognize the return from the real FT balance.
  */
 async function main(): Promise<void> {
+  if (process.env.NEAR_NETWORK?.trim().toLowerCase() === "mainnet") {
+    throw new Error("mock-return is a testnet demo helper and is strictly forbidden on mainnet");
+  }
+  if (process.env.DRY_RUN?.trim().toLowerCase() === "false") {
+    throw new Error("mock-return is forbidden when DRY_RUN=false (production execution mode)");
+  }
+
   const config = loadConfig();
   const accountId = process.env.MOCK_RETURN_ACCOUNT?.trim();
   const privateKey = process.env.MOCK_RETURN_PRIVATE_KEY?.trim();

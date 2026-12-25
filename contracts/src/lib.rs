@@ -85,6 +85,24 @@ pub struct TimelockedPolicyProposal {
     pub proposer: AccountId,
 }
 
+#[near(serializers = [json, borsh])]
+#[derive(Clone, Debug, PartialEq)]
+pub enum GovernanceParam {
+    TimelockDurationMs(u64),
+    MaxActivePositions(u32),
+    MpcSigner(AccountId),
+    Agent(AccountId),
+}
+
+#[near(serializers = [json, borsh])]
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimelockedParamProposal {
+    pub param: GovernanceParam,
+    pub proposed_at_ms: u64,
+    pub eta_ms: u64,
+    pub proposer: AccountId,
+}
+
 #[near(serializers = [json])]
 #[derive(Clone, Debug)]
 pub struct VaultSummary {
@@ -107,7 +125,9 @@ pub struct VaultSummary {
     pub policy: Policy,
     pub current_epoch: u64,
     pub queued_shares: U128,
+    pub timelock_duration_ms: u64,
     pub pending_policy_proposal: Option<TimelockedPolicyProposal>,
+    pub pending_param_proposal: Option<TimelockedParamProposal>,
     pub active_positions: Vec<Position>,
     pub mpc_derived_address: String,
 }
@@ -135,6 +155,7 @@ pub struct VaultPilot {
     withdrawal_requests: LookupMap<AccountId, QueuedWithdrawal>,
     timelock_duration_ms: u64,
     pending_policy_proposal: Option<TimelockedPolicyProposal>,
+    pending_param_proposal: Option<TimelockedParamProposal>,
     positions: LookupMap<u64, Position>,
     active_position_ids: Vec<u64>,
     max_active_positions: u32,
@@ -143,7 +164,8 @@ pub struct VaultPilot {
 
 const DAY_NS: u64 = 86_400_000_000_000;
 const SHARE_PRICE_SCALE: u128 = 1_000_000_000_000_000_000_000_000;
-const DEFAULT_TIMELOCK_DURATION_MS: u64 = 86_400_000; // 24 hours
+const DEFAULT_TIMELOCK_DURATION_MS: u64 = 172_800_000; // 48 hours
+const MIN_TIMELOCK_DURATION_MS: u64 = 3_600_000; // 1 hour
 const DEFAULT_MAX_ACTIVE_POSITIONS: u32 = 5;
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -194,6 +216,7 @@ impl Default for VaultPilot {
             withdrawal_requests: LookupMap::new(StorageKey::WithdrawalRequests),
             timelock_duration_ms: DEFAULT_TIMELOCK_DURATION_MS,
             pending_policy_proposal: None,
+            pending_param_proposal: None,
             positions: LookupMap::new(StorageKey::Positions),
             active_position_ids: Vec::new(),
             max_active_positions: DEFAULT_MAX_ACTIVE_POSITIONS,
@@ -229,6 +252,7 @@ impl VaultPilot {
             withdrawal_requests: LookupMap::new(StorageKey::WithdrawalRequests),
             timelock_duration_ms: DEFAULT_TIMELOCK_DURATION_MS,
             pending_policy_proposal: None,
+            pending_param_proposal: None,
             positions: LookupMap::new(StorageKey::Positions),
             active_position_ids: Vec::new(),
             max_active_positions: DEFAULT_MAX_ACTIVE_POSITIONS,
@@ -837,37 +861,30 @@ impl VaultPilot {
 
     // ---------------------------------------------------------------- owner flows
 
-    pub fn set_agent(&mut self, agent: AccountId) {
-        self.assert_owner();
-        emit_event(
-            "set_agent",
-            json!({ "previous": self.agent.clone(), "agent": agent.clone() }),
-        );
-        self.agent = agent;
-    }
-
+    /// Emergency switch to disable (or re-enable) the agent key.
+    /// Disabling is intentionally immediate for incident response.
     pub fn set_agent_enabled(&mut self, enabled: bool) {
         self.assert_owner();
         self.agent_enabled = enabled;
         emit_event("set_agent_enabled", json!({ "enabled": enabled }));
     }
 
+    /// Emergency switch to pause new deposits and outbound agent moves.
+    /// Withdrawals stay open while paused.
     pub fn pause(&mut self, paused: bool) {
         self.assert_owner();
         self.paused = paused;
         emit_event("pause", json!({ "paused": paused }));
     }
 
-    pub fn set_policy(&mut self, policy: Policy) {
-        self.assert_owner();
-        policy.assert_valid();
-        emit_event("set_policy", json!({ "policy": policy.clone() }));
-        self.policy = policy;
-    }
-
-    /// Propose a policy change with a mandatory timelock delay (Institutional Governance).
+    /// Propose a policy change with a mandatory timelock delay.
+    /// Direct `set_policy` bypass has been removed; all policy edits must wait for `eta_ms`.
     pub fn propose_policy(&mut self, policy: Policy) {
         self.assert_owner();
+        require!(
+            self.pending_policy_proposal.is_none(),
+            "a policy proposal is already pending; cancel first"
+        );
         policy.assert_valid();
 
         let now = env::block_timestamp() / 1_000_000;
@@ -929,12 +946,113 @@ impl VaultPilot {
         emit_event("policy_proposal_cancelled", json!({}));
     }
 
-    /// Configure the timelock duration in milliseconds (e.g. 86400000 = 24h).
-    pub fn set_timelock_duration(&mut self, duration_ms: u64) {
+    /// Propose a timelocked change to a critical governance parameter.
+    /// Direct setters for `timelock_duration_ms`, `max_active_positions`, `mpc_signer`,
+    /// and `agent` have been removed so no unilateral instant bypass exists.
+    pub fn propose_param_change(&mut self, param: GovernanceParam) {
         self.assert_owner();
-        require!(duration_ms >= 3_600_000, "timelock must be at least 1 hour");
-        self.timelock_duration_ms = duration_ms;
-        emit_event("set_timelock_duration", json!({ "duration_ms": duration_ms }));
+        require!(
+            self.pending_param_proposal.is_none(),
+            "a parameter proposal is already pending; cancel first"
+        );
+        match &param {
+            GovernanceParam::TimelockDurationMs(duration_ms) => {
+                require!(
+                    *duration_ms >= MIN_TIMELOCK_DURATION_MS,
+                    "timelock must be at least 1 hour"
+                );
+            }
+            GovernanceParam::MaxActivePositions(max) => {
+                require!(
+                    (1..=20).contains(max),
+                    "max active positions must be between 1 and 20"
+                );
+            }
+            GovernanceParam::MpcSigner(_) | GovernanceParam::Agent(_) => {}
+        }
+
+        let now = env::block_timestamp() / 1_000_000;
+        let eta_ms = now + self.timelock_duration_ms;
+
+        let proposal = TimelockedParamProposal {
+            param: param.clone(),
+            proposed_at_ms: now,
+            eta_ms,
+            proposer: env::predecessor_account_id(),
+        };
+
+        self.pending_param_proposal = Some(proposal);
+
+        emit_event(
+            "param_change_proposed",
+            json!({
+                "param": param,
+                "proposed_at_ms": now,
+                "eta_ms": eta_ms,
+                "timelock_duration_ms": self.timelock_duration_ms,
+            }),
+        );
+    }
+
+    /// Execute a queued governance parameter change after its timelock ETA has elapsed.
+    pub fn execute_param_change(&mut self) {
+        self.assert_owner();
+        let proposal = self
+            .pending_param_proposal
+            .take()
+            .expect("no pending parameter proposal to execute");
+
+        let now = env::block_timestamp() / 1_000_000;
+        require!(
+            now >= proposal.eta_ms,
+            "timelock delay has not elapsed yet"
+        );
+
+        match &proposal.param {
+            GovernanceParam::TimelockDurationMs(duration_ms) => {
+                self.timelock_duration_ms = *duration_ms;
+                emit_event("set_timelock_duration", json!({ "duration_ms": duration_ms }));
+            }
+            GovernanceParam::MaxActivePositions(max) => {
+                self.max_active_positions = *max;
+                emit_event("set_max_active_positions", json!({ "max": max }));
+            }
+            GovernanceParam::MpcSigner(signer) => {
+                let previous = self.mpc_signer.clone();
+                self.mpc_signer = signer.clone();
+                emit_event(
+                    "set_mpc_signer",
+                    json!({ "previous": previous, "mpc_signer": signer }),
+                );
+            }
+            GovernanceParam::Agent(agent) => {
+                let previous = self.agent.clone();
+                self.agent = agent.clone();
+                emit_event(
+                    "set_agent",
+                    json!({ "previous": previous, "agent": agent }),
+                );
+            }
+        }
+
+        emit_event(
+            "param_change_executed",
+            json!({
+                "param": proposal.param,
+                "executed_at_ms": now,
+            }),
+        );
+    }
+
+    /// Cancel a pending governance parameter proposal before execution.
+    pub fn cancel_param_proposal(&mut self) {
+        self.assert_owner();
+        require!(
+            self.pending_param_proposal.is_some(),
+            "no pending parameter proposal"
+        );
+        self.pending_param_proposal = None;
+        emit_event("param_change_cancelled", json!({}));
     }
 
     /// Owner escape hatch for an `ft_transfer` that failed after accounting
@@ -997,7 +1115,9 @@ impl VaultPilot {
             policy: self.policy.clone(),
             current_epoch: self.current_epoch,
             queued_shares: U128(self.queued_shares),
+            timelock_duration_ms: self.timelock_duration_ms,
             pending_policy_proposal: self.pending_policy_proposal.clone(),
+            pending_param_proposal: self.pending_param_proposal.clone(),
             active_positions: self.get_active_positions(),
             mpc_derived_address: self.get_derived_evm_address(None),
         }
@@ -1018,19 +1138,12 @@ impl VaultPilot {
         self.max_active_positions
     }
 
-    pub fn set_max_active_positions(&mut self, max: u32) {
-        self.assert_owner();
-        require!(max >= 1 && max <= 20, "max active positions must be between 1 and 20");
-        self.max_active_positions = max;
-    }
-
     pub fn get_mpc_signer(&self) -> AccountId {
         self.mpc_signer.clone()
     }
 
-    pub fn set_mpc_signer(&mut self, mpc_signer: AccountId) {
-        self.assert_owner();
-        self.mpc_signer = mpc_signer;
+    pub fn get_param_proposal(&self) -> Option<TimelockedParamProposal> {
+        self.pending_param_proposal.clone()
     }
 
     pub fn get_derived_evm_address(&self, path: Option<String>) -> String {
@@ -1773,13 +1886,91 @@ mod tests {
         // Propose
         vault.propose_policy(new_policy.clone());
 
-        // Advance time by 25 hours (timelock is 24h = 86_400_000 ms)
-        let later = start_time + (25 * 3600 * 1_000_000_000);
+        // Advance time by 49 hours (default timelock is 48h = 172_800_000 ms)
+        let later = start_time + (49 * 3600 * 1_000_000_000);
         testing_env!(context_at(accounts(0), later).build());
 
         // Execute succeeds
         vault.execute_policy();
         assert_eq!(vault.get_policy().max_per_move.0, 50_000);
+        assert!(vault.get_policy_proposal().is_none());
+    }
+
+    #[test]
+    fn governance_timelock_default_is_48h() {
+        testing_env!(context(accounts(0)).build());
+        let vault = contract();
+        assert_eq!(vault.get_timelock_duration_ms(), 172_800_000);
+        assert_eq!(vault.get_summary().timelock_duration_ms, 172_800_000);
+    }
+
+    #[test]
+    #[should_panic(expected = "timelock delay has not elapsed yet")]
+    fn governance_timelock_fails_at_24h() {
+        let start_time = 1_700_000_000_000_000_000;
+        testing_env!(context_at(accounts(0), start_time).build());
+        let mut vault = contract();
+
+        let new_policy = Policy {
+            min_move: U128(2_000),
+            max_per_move: U128(50_000),
+            daily_cap: U128(100_000),
+            max_slippage_bps: 50,
+            allowed_destination_assets: vec!["nep141:arb-usdc".to_string()],
+        };
+        vault.propose_policy(new_policy);
+
+        let after_24h = start_time + (24 * 3600 * 1_000_000_000);
+        testing_env!(context_at(accounts(0), after_24h).build());
+        vault.execute_policy();
+    }
+
+    #[test]
+    fn param_change_timelock_updates_duration_and_agent() {
+        let start_time = 1_700_000_000_000_000_000;
+        testing_env!(context_at(accounts(0), start_time).build());
+        let mut vault = contract();
+
+        vault.propose_param_change(GovernanceParam::TimelockDurationMs(86_400_000));
+        assert!(vault.get_param_proposal().is_some());
+
+        let after_49h = start_time + (49 * 3600 * 1_000_000_000);
+        testing_env!(context_at(accounts(0), after_49h).build());
+        vault.execute_param_change();
+        assert_eq!(vault.get_timelock_duration_ms(), 86_400_000);
+        assert!(vault.get_param_proposal().is_none());
+
+        vault.propose_param_change(GovernanceParam::Agent(accounts(5)));
+        let after_25h_more = after_49h + (25 * 3600 * 1_000_000_000);
+        testing_env!(context_at(accounts(0), after_25h_more).build());
+        vault.execute_param_change();
+        assert_eq!(vault.get_summary().agent, accounts(5));
+    }
+
+    #[test]
+    #[should_panic(expected = "timelock must be at least 1 hour")]
+    fn param_change_rejects_short_timelock() {
+        testing_env!(context(accounts(0)).build());
+        let mut vault = contract();
+        vault.propose_param_change(GovernanceParam::TimelockDurationMs(60_000));
+    }
+
+    #[test]
+    #[should_panic(expected = "a policy proposal is already pending")]
+    fn policy_proposal_cannot_be_silently_overwritten() {
+        testing_env!(context(accounts(0)).build());
+        let mut vault = contract();
+        vault.propose_policy(policy());
+        vault.propose_policy(policy());
+    }
+
+    #[test]
+    fn cancel_policy_proposal_clears_pending() {
+        testing_env!(context(accounts(0)).build());
+        let mut vault = contract();
+        vault.propose_policy(policy());
+        assert!(vault.get_policy_proposal().is_some());
+        vault.cancel_policy_proposal();
         assert!(vault.get_policy_proposal().is_none());
     }
 

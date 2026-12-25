@@ -92,6 +92,7 @@ export const DEMO_SUMMARY: VaultSummary = {
   last_move_ms: now - 3 * 60 * 60 * 1000,
   current_epoch: 4,
   queued_shares: "12500000000",
+  timelock_duration_ms: 172_800_000,
   active_positions: DEMO_POSITIONS,
   mpc_derived_address: DEMO_MPC_ADDRESS,
   pending_move: {
