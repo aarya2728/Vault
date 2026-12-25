@@ -8,7 +8,9 @@ import {
   config,
 } from "../lib/vault.js";
 import { DEMO_POSITIONS, DEMO_MPC_ADDRESS } from "../lib/demo.js";
+import { Badge } from "./Badge.js";
 import { CheckIcon, CopyIcon, LockIcon, RouteIcon } from "./Icons.js";
+import { StatusDot } from "./StatusDot.js";
 
 const STATUS_POLL_MS = 15_000;
 
@@ -18,6 +20,8 @@ interface ActiveMoveCardProps {
   onOpenMpcTab?: () => void;
   demo?: boolean;
 }
+
+type PipelineStepStatus = "done" | "active" | "pending";
 
 export function ActiveMoveCard({
   summary,
@@ -60,7 +64,7 @@ export function ActiveMoveCard({
       const res = await fetchOneClickStatus(address);
       setOneClickStatus(res);
     } catch {
-      // Keep UI clean; error surface lives on MPC Custody telemetry inspect
+      // Keep card clean; full error inspection lives on MPC Custody tab
     }
   }, []);
 
@@ -82,7 +86,8 @@ export function ActiveMoveCard({
     if (!demo && terminalStatus) onRefresh?.();
   }, [demo, terminalStatus, onRefresh]);
 
-  const mpcAddress = primaryPos?.recipient_evm_address ?? summary.mpc_derived_address ?? DEMO_MPC_ADDRESS;
+  const mpcAddress =
+    primaryPos?.recipient_evm_address ?? summary.mpc_derived_address ?? DEMO_MPC_ADDRESS;
 
   function copyMpc() {
     void navigator.clipboard.writeText(mpcAddress);
@@ -92,166 +97,201 @@ export function ActiveMoveCard({
 
   const venueTitle = primaryPos
     ? `${primaryPos.chain_badge === "BASE L2" ? "Base" : "Arbitrum"} ${primaryPos.venue}`
-    : "Arbitrum Morpho Blue";
+    : "No Active Venue";
 
   const isSettled = !demo && oneClickStatus?.status === "SUCCESS";
 
+  const steps: { id: number; title: string; detail: string; status: PipelineStepStatus; label: string }[] = [
+    {
+      id: 1,
+      title: "Outbound Intent Broadcast",
+      detail: demo ? "Simulated preview · Block #1294821" : primaryPos ? `Position #${primaryPos.id} opened` : "No active outbound move",
+      status: primaryPos ? "done" : "pending",
+      label: primaryPos ? "Done" : "Idle",
+    },
+    {
+      id: 2,
+      title: "1Click Solver Route Lock",
+      detail: demo ? "Simulated quote · 0.04% spread" : primaryPos ? `Deposit ${primaryPos.deposit_address.slice(0, 12)}…` : "Awaiting quote",
+      status: primaryPos ? "done" : "pending",
+      label: primaryPos ? "Done" : "Pending",
+    },
+    {
+      id: 3,
+      title: `${primaryPos?.venue ?? "Target Venue"} Supply`,
+      detail: demo ? "Simulated preview · Arbitrum L2" : oneClickStatus ? `1Click status: ${oneClickStatus.status}` : "Destination verification pending (PR 6)",
+      status: isSettled ? "done" : primaryPos ? "active" : "pending",
+      label: isSettled ? "Done" : primaryPos ? "Active" : "Pending",
+    },
+    {
+      id: 4,
+      title: "On-Chain Ledger Settlement",
+      detail: "Attributed settlement pending (PR 2B)",
+      status: isSettled ? "active" : "pending",
+      label: isSettled ? "Ready" : "Pending",
+    },
+  ];
+
   return (
-    <section className="vp-card">
+    <section className="vp-card vp-card-flush">
       <header className="vp-card-header">
         <div className="vp-card-title-row">
-          <RouteIcon width={16} height={16} style={{ color: "var(--emerald-bright)" }} />
+          <RouteIcon width={16} height={16} style={{ color: "var(--muted)" }} />
           <span>Active Strategy &amp; Intent Pipeline</span>
         </div>
         <button
           type="button"
-          className="vp-badge vp-badge-emerald"
-          style={{ cursor: onOpenMpcTab ? "pointer" : "default" }}
+          style={{ background: "none", border: "none", padding: 0, cursor: onOpenMpcTab ? "pointer" : "default" }}
           onClick={onOpenMpcTab}
-          title="Open full MPC Custody telemetry"
+          title="Open MPC Custody tab"
         >
-          Live Route
+          <Badge variant={demo ? "warn" : primaryPos ? "success" : "default"}>
+            <StatusDot variant={demo ? "warn" : primaryPos ? "live" : "pending"} />
+            <span>{demo ? "Preview Route" : primaryPos ? "Open Position" : "Idle"}</span>
+          </Badge>
         </button>
       </header>
 
-      {/* Execution Route Inset Card */}
-      <div className="vp-inset-panel" style={{ marginBottom: "1rem" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "0.74rem" }}>
-          <span style={{ color: "var(--muted)" }}>Execution Route</span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", color: "var(--emerald-bright)", fontFamily: "var(--font-mono)", fontSize: "0.72rem" }}>
-            <span className="vp-dot" />
-            <span>{isSettled ? "Filled & Accruing" : primaryPos ? "Processing Fill" : "Monitoring Spreads"}</span>
-          </span>
-        </div>
-
-        <div className="vp-route-pills">
-          <span className="vp-route-node">NEAR</span>
-          <span style={{ color: "var(--muted)" }}>→</span>
-          <span className="vp-route-node">1Click Solver</span>
-          <span style={{ color: "var(--muted)" }}>→</span>
-          <span className="vp-route-node is-emerald">{venueTitle}</span>
-        </div>
-
-        <div className="vp-split-metrics">
-          <div>
-            <div style={{ fontSize: "0.7rem", color: "var(--muted)" }}>Active Allocation</div>
-            <div className="mono" style={{ fontSize: "0.94rem", fontWeight: 600, marginTop: "2px" }}>
-              {primaryPos
-                ? `${formatPrettyAmount(primaryPos.amount)} ${config.tokenSymbol}`
-                : `${formatPrettyAmount(summary.deployed_assets)} ${config.tokenSymbol}`}
-            </div>
+      <div className="vp-card-body" style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+        <div className="vp-inset-panel">
+          <div className="vp-label" style={{ marginBottom: "8px" }}>
+            Execution Route
           </div>
-          <div style={{ textAlign: "right" }}>
-            <div style={{ fontSize: "0.7rem", color: "var(--muted)" }}>Target Venue APY</div>
-            <div className="mono" style={{ fontSize: "0.94rem", fontWeight: 600, color: "var(--emerald-bright)", marginTop: "2px" }}>
-              14.20% Net
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Derived MPC EVM Address */}
-      <div style={{ marginBottom: "1.1rem" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "0.74rem", marginBottom: "0.4rem" }}>
-          <span style={{ color: "var(--muted)" }}>Derived MPC EVM Address</span>
-          <span className="mono" style={{ fontSize: "0.7rem", color: "var(--muted)" }}>Contract-Derived</span>
-        </div>
-        <div className="vp-address-bar">
-          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", minWidth: 0 }}>
-            <LockIcon width={13} height={13} style={{ color: "var(--muted)", flexShrink: 0 }} />
-            <code style={{ fontSize: "0.74rem", color: "var(--text-secondary)", overflow: "hidden", textOverflow: "ellipsis" }}>
-              {mpcAddress}
-            </code>
-          </div>
-          <button
-            type="button"
-            className="vp-icon-btn"
-            onClick={copyMpc}
-            title="Copy contract-derived EVM address"
-          >
-            <CopyIcon width={12} height={12} />
-            {copiedMpc && <span>Copied</span>}
-          </button>
-        </div>
-      </div>
-
-      {/* Intent Pipeline State */}
-      <div>
-        <div style={{ fontSize: "0.74rem", color: "var(--muted)", marginBottom: "0.65rem" }}>
-          Intent Pipeline State
-        </div>
-
-        <div className="vp-pipeline-list">
-          <div className="vp-pipeline-row">
-            <div className="vp-pipeline-left">
-              <span className="vp-step-circle is-done">
-                <CheckIcon width={12} height={12} />
-              </span>
-              <div>
-                <div style={{ fontSize: "0.8rem", fontWeight: 500 }}>Outbound Intent Broadcast</div>
-                <div className="mono" style={{ fontSize: "0.69rem", color: "var(--muted)" }}>
-                  NEAR emitted • Block #1294821
-                </div>
+          <div className="vp-route-pills">
+            {["NEAR", "1Click Solver", venueTitle].map((hop, i) => (
+              <div key={hop} style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                <span className={`vp-route-node ${i === 2 && primaryPos ? "is-emerald" : ""}`}>
+                  {hop}
+                </span>
+                {i < 2 && <span style={{ color: "#525252", fontSize: "13px" }}>→</span>}
               </div>
-            </div>
-            <span className="mono" style={{ fontSize: "0.72rem", color: "var(--emerald-bright)" }}>Done</span>
+            ))}
           </div>
 
-          <div className="vp-pipeline-row">
-            <div className="vp-pipeline-left">
-              <span className="vp-step-circle is-done">
-                <CheckIcon width={12} height={12} />
-              </span>
-              <div>
-                <div style={{ fontSize: "0.8rem", fontWeight: 500 }}>1Click Solver Route Lock</div>
-                <div className="mono" style={{ fontSize: "0.69rem", color: "var(--muted)" }}>
-                  Quoted 0.04% spread verified
-                </div>
-              </div>
-            </div>
-            <span className="mono" style={{ fontSize: "0.72rem", color: "var(--emerald-bright)" }}>Done</span>
-          </div>
-
-          <div className="vp-pipeline-row">
-            <div className="vp-pipeline-left">
-              <span className={`vp-step-circle ${isSettled ? "is-done" : "is-active"}`}>
-                {isSettled ? <CheckIcon width={12} height={12} /> : "3"}
-              </span>
-              <div>
-                <div style={{ fontSize: "0.8rem", fontWeight: 500 }}>
-                  {primaryPos?.venue ?? "Morpho Blue"} Venue Supply
-                </div>
-                <div className="mono" style={{ fontSize: "0.69rem", color: "var(--muted)" }}>
-                  Arbitrum L2 MPC payload broadcasting
-                </div>
-              </div>
-            </div>
+          <div style={{ display: "flex", alignItems: "center", gap: "7px", marginTop: "8px" }}>
+            <StatusDot variant={isSettled ? "live" : primaryPos ? "active" : "pending"} />
             <span
-              className="mono"
               style={{
-                fontSize: "0.72rem",
-                color: isSettled ? "var(--emerald-bright)" : "var(--sky)",
+                fontSize: "12px",
+                color: isSettled ? "var(--accent)" : primaryPos ? "var(--blue)" : "var(--muted)",
               }}
             >
-              {isSettled ? "Done" : "Active"}
+              {isSettled ? "Filled (Awaiting Settlement)" : primaryPos ? (demo ? "Simulated Fill Preview" : "Processing Fill") : "Monitoring Spreads"}
             </span>
           </div>
 
-          <div className="vp-pipeline-row">
-            <div className="vp-pipeline-left">
-              <span className={`vp-step-circle ${isSettled ? "is-active" : ""}`}>4</span>
-              <div>
-                <div style={{ fontSize: "0.8rem", fontWeight: 500, color: isSettled ? "var(--text)" : "var(--muted)" }}>
-                  On-Chain Ledger Settlement
-                </div>
-                <div className="mono" style={{ fontSize: "0.69rem", color: "var(--muted)" }}>
-                  Verification on NEAR MPC
-                </div>
+          <div className="vp-split-metrics">
+            <div>
+              <div style={{ fontSize: "11px", color: "var(--muted)", marginBottom: "3px" }}>
+                Active Allocation
+              </div>
+              <div style={{ fontSize: "17px", fontWeight: 600 }}>
+                {primaryPos
+                  ? formatPrettyAmount(primaryPos.amount)
+                  : formatPrettyAmount(summary.deployed_assets)}{" "}
+                <span style={{ fontSize: "13px", fontWeight: 400, color: "var(--muted)" }}>
+                  {config.tokenSymbol}
+                </span>
               </div>
             </div>
-            <span className="mono" style={{ fontSize: "0.72rem", color: "var(--muted)" }}>
-              {isSettled ? "Ready" : "Pending"}
+            <div style={{ textAlign: "right" }}>
+              <div style={{ fontSize: "11px", color: "var(--muted)", marginBottom: "3px" }}>
+                Target Venue APY
+              </div>
+              <div
+                style={{
+                  fontSize: "17px",
+                  fontWeight: 600,
+                  color: demo ? "var(--accent)" : "var(--text-secondary)",
+                }}
+              >
+                {demo ? "14.20%" : "—"}{" "}
+                <span style={{ fontSize: "12px", fontWeight: 400, color: "var(--muted)" }}>
+                  {demo ? "Est." : "PR 6"}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "11px", marginBottom: "6px" }}>
+            <span style={{ color: "var(--muted)" }}>Derived EVM Address</span>
+            <span className="mono" style={{ color: "var(--muted)" }}>
+              Placeholder Hash (PR 5)
             </span>
+          </div>
+          <div className="vp-address-bar">
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+              <LockIcon width={12} height={12} style={{ color: "var(--muted)", flexShrink: 0 }} />
+              <code
+                style={{
+                  fontSize: "12px",
+                  color: "var(--text-secondary)",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {mpcAddress}
+              </code>
+            </div>
+            <button
+              type="button"
+              className="vp-icon-btn"
+              onClick={copyMpc}
+              title="Copy placeholder derived EVM address"
+            >
+              <CopyIcon width={12} height={12} />
+              {copiedMpc && <span>Copied</span>}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div className="vp-label" style={{ marginBottom: "12px" }}>
+            Intent Pipeline State
+          </div>
+          <div>
+            {steps.map((step, i) => (
+              <div key={step.id} className="pipeline-step">
+                <div className="pipeline-indicator">
+                  <div className={`pipeline-circle ${step.status}`}>
+                    {step.status === "done" ? <CheckIcon width={12} height={12} /> : step.id}
+                  </div>
+                  {i < steps.length - 1 && <div className="pipeline-line" />}
+                </div>
+                <div className="pipeline-content">
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                    <span
+                      style={{
+                        fontSize: "13px",
+                        fontWeight: 500,
+                        color: step.status === "pending" ? "var(--muted)" : "var(--text)",
+                      }}
+                    >
+                      {step.title}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: "11px",
+                        fontWeight: 500,
+                        color:
+                          step.status === "done"
+                            ? "var(--accent)"
+                            : step.status === "active"
+                            ? "var(--blue)"
+                            : "var(--muted)",
+                      }}
+                    >
+                      {step.label}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: "12px", color: "var(--muted)", marginTop: "2px" }}>
+                    {step.detail}
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       </div>

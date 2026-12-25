@@ -190,21 +190,22 @@ export function OwnerControls({
     : null;
 
   return (
-    <section className="vp-card">
+    <section className="vp-card vp-card-flush">
       <header className="vp-card-header">
         <div className="vp-card-title-row">
           <ShieldOutlineIcon width={16} height={16} style={{ color: "var(--muted)" }} />
           <span>Governance &amp; Timelock</span>
         </div>
-        <span className="vp-badge">
+        <span className="vp-card-tag">
           {timelockHours !== null ? `${timelockHours}h Window` : "Contract Window"}
         </span>
       </header>
 
-      {error && <div className="vp-alert-error" style={{ marginBottom: "0.85rem", marginTop: 0 }}>{error}</div>}
+      <div className="vp-card-body">
+        {error && <div className="vp-alert-error" style={{ marginBottom: "14px", marginTop: 0 }}>{error}</div>}
 
-      {activeProposal ? (
-        <div className="vp-inset-panel" style={{ marginBottom: "0.9rem" }}>
+        {activeProposal ? (
+          <div className="vp-inset-panel is-warn" style={{ marginBottom: "14px" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "0.55rem" }}>
             <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", fontSize: "0.82rem", fontWeight: 600 }}>
               <ClockIcon width={14} height={14} style={{ color: "var(--amber-bright)" }} />
@@ -323,9 +324,10 @@ export function OwnerControls({
         </button>
       </div>
 
-      <p className="mono" style={{ fontSize: "0.68rem", color: "var(--muted)", textAlign: "center", margin: "0.85rem 0 0" }}>
+      <p className="mono" style={{ fontSize: "11px", color: "var(--muted)", textAlign: "center", margin: "14px 0 0" }}>
         Single owner account ({summary.owner}) — multisig migration pending.
       </p>
+      </div>
     </section>
   );
 }

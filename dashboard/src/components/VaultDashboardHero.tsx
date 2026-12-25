@@ -1,7 +1,16 @@
 import { formatPrettyAmount, formatPrettyUsd, type VaultSummary } from "../lib/vault.js";
+import { Badge } from "./Badge.js";
 import { DiamondIcon, LockIcon, ShieldCheckIcon } from "./Icons.js";
+import { MetricCard } from "./MetricCard.js";
+import { StatusDot } from "./StatusDot.js";
 
-export function VaultDashboardHero({ summary }: { summary: VaultSummary | null }) {
+export function VaultDashboardHero({
+  summary,
+  demo = false,
+}: {
+  summary: VaultSummary | null;
+  demo?: boolean;
+}) {
   const tvl = summary ? BigInt(summary.total_assets) : 0n;
   const totalShares = summary ? BigInt(summary.total_shares) : 0n;
   const idle = summary ? BigInt(summary.idle_assets) : 0n;
@@ -10,9 +19,12 @@ export function VaultDashboardHero({ summary }: { summary: VaultSummary | null }
   const dailyCap = summary ? BigInt(summary.policy.daily_cap) : 1n;
 
   const totalCapital = idle + deployed;
-  const idlePct = totalCapital > 0n ? ((Number(idle) / Number(totalCapital)) * 100).toFixed(1) : "100.0";
-  const deployedPct = totalCapital > 0n ? ((Number(deployed) / Number(totalCapital)) * 100).toFixed(1) : "0.0";
-  const capPct = dailyCap > 0n ? Math.min(100, Math.round((Number(dailyMoved) / Number(dailyCap)) * 100)) : 0;
+  const idlePct =
+    totalCapital > 0n ? ((Number(idle) / Number(totalCapital)) * 100).toFixed(1) : "100.0";
+  const deployedPctNum =
+    totalCapital > 0n ? Math.min(100, Number(((Number(deployed) / Number(totalCapital)) * 100).toFixed(1))) : 0;
+  const capPct =
+    dailyCap > 0n ? Math.min(100, Math.round((Number(dailyMoved) / Number(dailyCap)) * 100)) : 0;
 
   const activeCount = summary?.active_positions?.length ?? (deployed > 0n ? 1 : 0);
   const primaryVenue =
@@ -30,15 +42,17 @@ export function VaultDashboardHero({ summary }: { summary: VaultSummary | null }
   const timelockLabel = timelockHours !== null ? `${timelockHours}h Timelock` : "Timelock: —";
 
   return (
-    <section className="vp-hero-card">
+    <section className="vp-hero-wrap">
       <div className="vp-hero-top">
         <div>
           <div className="vp-hero-eyebrow">
-            <span className="vp-dot" />
-            <span>DETERMINISTIC CROSS-CHAIN ENGINE</span>
+            <StatusDot variant={summary?.paused ? "warn" : "live"} />
+            <span className="vp-label">Deterministic Cross-Chain Engine</span>
           </div>
           <h1 className="vp-hero-h1">
-            Autonomous Stablecoin Yield, Governed by On-Chain Policy
+            Autonomous Stablecoin Yield,
+            <br />
+            Governed by On-Chain Policy
           </h1>
           <p className="vp-hero-sub">
             Single-asset NEP-141 vault with policy-bounded execution and timelocked governance.
@@ -46,74 +60,59 @@ export function VaultDashboardHero({ summary }: { summary: VaultSummary | null }
         </div>
 
         <div className="vp-hero-pills">
-          <span className="vp-hero-pill">
-            <LockIcon width={13} height={13} />
+          <Badge>
+            <LockIcon width={12} height={12} />
             <span>{timelockLabel}</span>
-          </span>
-          <span className="vp-hero-pill">
-            <ShieldCheckIcon width={13} height={13} />
+          </Badge>
+          <Badge>
+            <ShieldCheckIcon width={12} height={12} />
             <span>MPC Custody (Pending)</span>
-          </span>
-          <span className="vp-hero-pill">
-            <DiamondIcon width={13} height={13} />
+          </Badge>
+          <Badge variant="success">
+            <DiamondIcon width={12} height={12} />
             <span>Virtual Share Offsets</span>
-          </span>
+          </Badge>
         </div>
       </div>
 
-      <div className="vp-kpi-strip">
-        <div className="vp-kpi-item">
-          <div className="vp-kpi-top">
-            <span>Total Vault TVL</span>
-          </div>
-          <div className="vp-kpi-value">{summary ? formatPrettyUsd(tvl) : "-"}</div>
-          <div className="vp-kpi-sub">
-            {summary ? `${formatPrettyAmount(totalShares, 6, 0)} VP-USDC Shares` : "-"}
-          </div>
-        </div>
+      <div className="vp-metrics-grid">
+        <MetricCard
+          label="Total Vault TVL"
+          value={summary ? formatPrettyUsd(tvl) : "—"}
+          sub={summary ? `${formatPrettyAmount(totalShares, 6, 0)} VP-USDC Shares` : "—"}
+        />
 
-        <div className="vp-kpi-item">
-          <div className="vp-kpi-top">
-            <span>Net Terminal APY</span>
-            <span className="vp-badge vp-badge-emerald">+9.70% Alpha</span>
-          </div>
-          <div className="vp-kpi-value is-emerald">14.20%</div>
-          <div className="vp-kpi-sub">4.50% Base + Intent Spread</div>
-        </div>
+        <MetricCard
+          label="Net Terminal APY"
+          value={demo ? "14.20%" : "—"}
+          badge={demo ? "Simulated" : undefined}
+          badgeVariant={demo ? "warn" : "success"}
+          sub={demo ? "Modeled preview rate" : "Verified yield feed pending (PR 6)"}
+          accent={demo}
+        />
 
-        <div className="vp-kpi-item">
-          <div className="vp-kpi-top">
-            <span>Idle Liquidity</span>
-            <span className="mono">{idlePct}%</span>
-          </div>
-          <div className="vp-kpi-value">{summary ? formatPrettyUsd(idle) : "-"}</div>
-          <div className="vp-kpi-sub is-emerald">Instant Exit Reserved</div>
-        </div>
+        <MetricCard
+          label="Idle Liquidity"
+          value={summary ? formatPrettyUsd(idle) : "—"}
+          topRight={`${idlePct}%`}
+          sub="Available before queue"
+          subAccent
+        />
 
-        <div className="vp-kpi-item">
-          <div className="vp-kpi-top">
-            <span>Cross-Chain Deployed</span>
-            <span className="mono">{deployedPct}%</span>
-          </div>
-          <div className="vp-kpi-value">{summary ? formatPrettyUsd(deployed) : "-"}</div>
-          <div className="vp-kpi-sub">{primaryVenue}</div>
-        </div>
+        <MetricCard
+          label="Cross-Chain Deployed"
+          value={summary ? formatPrettyUsd(deployed) : "—"}
+          sub={primaryVenue}
+          progress={deployedPctNum}
+        />
 
-        <div className="vp-kpi-item">
-          <div className="vp-kpi-top">
-            <span>Today&apos;s UTC Cap</span>
-            <span className="mono">{capPct}%</span>
-          </div>
-          <div className="vp-kpi-value">
-            {summary ? formatPrettyUsd(dailyMoved, 6, 0) : "-"}{" "}
-            <span style={{ fontSize: "0.86rem", color: "var(--muted)", fontWeight: 400 }}>
-              / {summary ? formatPrettyUsd(dailyCap, 6, 0) : "-"}
-            </span>
-          </div>
-          <div className="vp-cap-bar">
-            <div className="vp-cap-fill" style={{ width: `${capPct}%` }} />
-          </div>
-        </div>
+        <MetricCard
+          label="Today's UTC Cap"
+          value={summary ? formatPrettyUsd(dailyMoved, 6, 0) : "—"}
+          valueSuffix={summary ? `/ ${formatPrettyUsd(dailyCap, 6, 0)}` : undefined}
+          progress={capPct}
+          progressNeutral
+        />
       </div>
     </section>
   );

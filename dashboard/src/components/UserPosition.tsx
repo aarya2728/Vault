@@ -428,16 +428,18 @@ export function UserPosition({
   return (
     <div className="vp-col-stack">
       {/* Manage Position Card */}
-      <section className="vp-card">
+      <section className="vp-card vp-card-flush">
         <header className="vp-card-header">
           <div className="vp-card-title-row">
-            <WalletIcon width={16} height={16} style={{ color: "var(--emerald-bright)" }} />
+            <WalletIcon width={16} height={16} style={{ color: "var(--muted)" }} />
             <span>Manage Position</span>
           </div>
-          <span className={`vp-badge ${walletConnected && isSimulated ? "vp-badge-amber" : ""}`}>
+          <span className={`vp-card-tag ${walletConnected && isSimulated ? "vp-badge is-warn" : ""}`}>
             {walletConnected && isSimulated ? "SIMULATED • NEP-141" : "NEP-141 SHARES"}
           </span>
         </header>
+
+        <div className="vp-card-body">
 
         <div className="vp-pos-stats">
           <div className="vp-pos-stat">
@@ -618,7 +620,7 @@ export function UserPosition({
           </div>
         )}
         {txHash && (
-          <p className="mono" style={{ fontSize: "0.72rem", color: "var(--emerald-bright)", marginTop: "0.65rem" }}>
+          <p className="mono" style={{ fontSize: "12px", color: "var(--accent)", marginTop: "12px" }}>
             Tx confirmed:{" "}
             <a
               href={explorerTxUrl(txHash)}
@@ -630,24 +632,27 @@ export function UserPosition({
             </a>
           </p>
         )}
+        </div>
       </section>
 
       {/* Epoch Redemption Queue Card */}
-      <section className="vp-card">
+      <section className="vp-card vp-card-flush">
         <header className="vp-card-header">
           <div className="vp-card-title-row">
-            <HourglassIcon width={15} height={15} style={{ color: "var(--amber-bright)" }} />
+            <HourglassIcon width={15} height={15} style={{ color: "var(--muted)" }} />
             <span>Epoch Redemption Queue</span>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
-            <span className="vp-badge vp-badge-emerald">
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <span className="vp-badge is-success">
               Epoch #{summary.current_epoch ?? 4} Active
             </span>
-            <span style={{ fontSize: "0.72rem", color: "var(--muted)" }}>
+            <span style={{ fontSize: "11px", color: "var(--muted)" }}>
               Next fill on solver cycle
             </span>
           </div>
         </header>
+
+        <div className="vp-card-body">
 
         {queuedWithdrawal && queuedSharesVal > 0n ? (
           <table className="vp-table">
@@ -711,6 +716,7 @@ export function UserPosition({
         <div className="vp-queue-note">
           <InfoIcon width={14} height={14} style={{ flexShrink: 0 }} />
           <span>Unbonded capital is stored securely in NEAR contract escrow until solver completion.</span>
+        </div>
         </div>
       </section>
     </div>
