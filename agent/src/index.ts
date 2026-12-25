@@ -258,6 +258,15 @@ async function runOnce(
     return config.pollIntervalMs;
   }
 
+  if (!config.dryRun && config.marketDataMode === "verified") {
+    await logger.error("verified_market_data_unavailable", {
+      hint: "verified lending market data adapter is scheduled for PR 6; refusing new live entry with modeled APYs",
+    });
+    state.lastAction = "blocked_unverified_market_data";
+    await saveState(config.stateFile, state);
+    return config.pollIntervalMs;
+  }
+
   const venueRanking = rankVenues(config.externalApyBps);
   const selectedVenue = venueRanking[0];
 

@@ -154,6 +154,31 @@ export default function App() {
 
       {/* Main Content */}
       <main className="vp-main">
+        {demoMode && (
+          <div
+            role="status"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "0.75rem",
+              padding: "0.55rem 0.9rem",
+              borderRadius: "8px",
+              background: "var(--amber-bg)",
+              border: "1px solid var(--amber-border)",
+              color: "var(--amber-bright)",
+              fontSize: "0.76rem",
+              fontFamily: "var(--font-mono)",
+            }}
+          >
+            <span>
+              DEMO MODE — Displaying simulated preview data. Connect a NEAR wallet and configure{" "}
+              <code>VITE_VAULT_CONTRACT</code> for live on-chain state.
+            </span>
+            <span className="vp-badge vp-badge-amber">SIMULATED</span>
+          </div>
+        )}
+
         {error && (
           <div className="vp-alert-warn" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <span>

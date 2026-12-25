@@ -50,6 +50,36 @@ export function loadConfig(): AgentConfig {
     nearNetwork === "mainnet" ? "https://rpc.mainnet.near.org" : "https://rpc.testnet.near.org",
   );
 
+  const marketDataModeRaw = optional("MARKET_DATA_MODE", dryRun ? "modeled" : "verified");
+  if (marketDataModeRaw !== "verified" && marketDataModeRaw !== "modeled") {
+    throw new Error('MARKET_DATA_MODE must be "verified" or "modeled"');
+  }
+  const marketDataMode: "verified" | "modeled" = marketDataModeRaw;
+
+  const autoCloseMock = bool("AUTO_CLOSE_MOCK", false);
+  const mockReturnAccountSet = Boolean(process.env.MOCK_RETURN_ACCOUNT?.trim());
+  const mockReturnKeySet = Boolean(process.env.MOCK_RETURN_PRIVATE_KEY?.trim());
+  const mockYieldSet = process.env.MOCK_YIELD_BPS !== undefined && process.env.MOCK_YIELD_BPS.trim() !== "";
+
+  if (!dryRun) {
+    if (autoCloseMock) {
+      throw new Error("AUTO_CLOSE_MOCK is forbidden when DRY_RUN=false (production execution)");
+    }
+    if (mockReturnAccountSet || mockReturnKeySet) {
+      throw new Error(
+        "MOCK_RETURN_ACCOUNT and MOCK_RETURN_PRIVATE_KEY are forbidden when DRY_RUN=false",
+      );
+    }
+    if (mockYieldSet) {
+      throw new Error("MOCK_YIELD_BPS is forbidden when DRY_RUN=false");
+    }
+    if (marketDataMode !== "verified") {
+      throw new Error(
+        "MARKET_DATA_MODE must be 'verified' when DRY_RUN=false; modeled APYs cannot drive live execution",
+      );
+    }
+  }
+
   const quoteDry = bool("QUOTE_DRY", false);
   if (!dryRun && quoteDry) {
     throw new Error("QUOTE_DRY must be false when DRY_RUN=false (a dry quote has no deposit address)");
@@ -97,8 +127,9 @@ export function loadConfig(): AgentConfig {
     pollIntervalMs: integer("POLL_INTERVAL_MS", 3_600_000),
     positionMaxMs: integer("POSITION_MAX_MS", 21_600_000),
     dryRun,
-    autoCloseMock: bool("AUTO_CLOSE_MOCK", false),
-    mockYieldBps: integer("MOCK_YIELD_BPS", 100),
+    marketDataMode,
+    autoCloseMock,
+    mockYieldBps: dryRun ? integer("MOCK_YIELD_BPS", 100) : 0,
     logFile: resolve(process.cwd(), optional("LOG_FILE", "data/rebalances.jsonl")),
     stateFile: resolve(process.cwd(), optional("STATE_FILE", "data/state.json")),
     statusPollIntervalMs: integer("STATUS_POLL_INTERVAL_MS", 30_000),

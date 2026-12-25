@@ -7,17 +7,37 @@ const EMPTY: AgentState = {
   lastRunMs: null,
   lastAction: null,
   position: null,
+  anomalyStreak: 0,
+  breakerTrippedAtMs: null,
+  breakerReason: null,
 };
 
 export async function loadState(file: string): Promise<AgentState> {
   try {
     const raw = await readFile(file, "utf8");
     const parsed = JSON.parse(raw) as Partial<AgentState>;
+    const anomalyStreak =
+      typeof parsed.anomalyStreak === "number" &&
+      Number.isInteger(parsed.anomalyStreak) &&
+      parsed.anomalyStreak >= 0
+        ? parsed.anomalyStreak
+        : 0;
+    const breakerTrippedAtMs =
+      typeof parsed.breakerTrippedAtMs === "number" &&
+      Number.isFinite(parsed.breakerTrippedAtMs) &&
+      parsed.breakerTrippedAtMs > 0
+        ? parsed.breakerTrippedAtMs
+        : null;
+    const breakerReason = typeof parsed.breakerReason === "string" ? parsed.breakerReason : null;
+
     return {
       version: 1,
       lastRunMs: typeof parsed.lastRunMs === "number" ? parsed.lastRunMs : null,
       lastAction: typeof parsed.lastAction === "string" ? parsed.lastAction : null,
       position: isPosition(parsed.position) ? parsed.position : null,
+      anomalyStreak,
+      breakerTrippedAtMs,
+      breakerReason,
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ...EMPTY };

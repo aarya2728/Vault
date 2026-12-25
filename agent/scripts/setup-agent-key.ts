@@ -274,15 +274,25 @@ async function main(): Promise<void> {
       const response = await requireOwner().signAndSendTransaction({
         receiverId: vaultContract,
         actions: [
-          actions.functionCall("set_agent", { agent: agentAccountId }, 50_000_000_000_000n, 0n),
+          actions.functionCall(
+            "propose_param_change",
+            { param: { Agent: agentAccountId } },
+            50_000_000_000_000n,
+            0n,
+          ),
         ],
         waitUntil: "FINAL",
       });
-      console.log(`set vault agent: ${txUrl(network, txHash(response))}`);
+      console.log(`proposed timelocked vault agent change: ${txUrl(network, txHash(response))}`);
+      console.log(
+        "Direct set_agent was removed for governance safety. Call execute_param_change after the contract timelock ETA elapses.",
+      );
     }
     const updated = await getSummary(provider, vaultContract);
     if (updated.agent !== agentAccountId) {
-      throw new Error(`vault agent is ${updated.agent}, expected ${agentAccountId}`);
+      console.log(
+        `vault agent remains ${updated.agent} until the timelocked proposal for ${agentAccountId} is executed`,
+      );
     }
     if (!updated.agent_enabled) {
       console.log("WARNING: the vault has the agent disabled; call set_agent_enabled to enable it");

@@ -93,12 +93,17 @@ export function UserPosition({
   const totalShares = BigInt(summary.total_shares);
   const idleAssets = BigInt(summary.idle_assets);
   const deployedAssets = BigInt(summary.deployed_assets);
-  const positionValue = shares === null ? 0n : assetsForShares(shares, totalAssets, totalShares);
+  const walletConnected = Boolean(accountId);
+  const displayBalance = walletConnected ? tokenBalance : null;
+  const displayShares = walletConnected ? shares : null;
+  const positionValue =
+    displayShares === null ? 0n : assetsForShares(displayShares, totalAssets, totalShares);
   const poolSharePct =
-    shares !== null && totalShares > 0n
-      ? ((Number(shares) / Number(totalShares)) * 100).toFixed(1)
-      : "0.0";
-  const accruedGain = shares !== null && positionValue > shares ? positionValue - shares : 0n;
+    displayShares !== null && totalShares > 0n
+      ? ((Number(displayShares) / Number(totalShares)) * 100).toFixed(1)
+      : "—";
+  const accruedGain =
+    displayShares !== null && positionValue > displayShares ? positionValue - displayShares : 0n;
   const symbol = config.tokenSymbol;
 
   let parsedInput = 0n;
@@ -429,31 +434,37 @@ export function UserPosition({
             <WalletIcon width={16} height={16} style={{ color: "var(--emerald-bright)" }} />
             <span>Manage Position</span>
           </div>
-          <span className="vp-badge">ERC-4626 SPEC</span>
+          <span className={`vp-badge ${walletConnected && isSimulated ? "vp-badge-amber" : ""}`}>
+            {walletConnected && isSimulated ? "SIMULATED • NEP-141" : "NEP-141 SHARES"}
+          </span>
         </header>
 
         <div className="vp-pos-stats">
           <div className="vp-pos-stat">
             <span className="vp-pos-stat-label">Wallet Balance</span>
             <span className="vp-pos-stat-val">
-              {tokenBalance === null ? "-" : `${formatPrettyAmount(tokenBalance)} ${symbol}`}
+              {displayBalance === null ? "—" : `${formatPrettyAmount(displayBalance)} ${symbol}`}
             </span>
-            <span className="vp-pos-stat-sub">NEAR native NEP-141</span>
+            <span className="vp-pos-stat-sub">
+              {walletConnected ? "NEAR native NEP-141" : "Wallet disconnected"}
+            </span>
           </div>
           <div className="vp-pos-stat">
             <span className="vp-pos-stat-label">Vault Shares</span>
             <span className="vp-pos-stat-val">
-              {shares === null ? "-" : `${formatPrettyAmount(shares)} VP`}
+              {displayShares === null ? "—" : `${formatPrettyAmount(displayShares)} VP`}
             </span>
-            <span className="vp-pos-stat-sub">Pool share: {poolSharePct}%</span>
+            <span className="vp-pos-stat-sub">
+              {walletConnected ? `Pool share: ${poolSharePct}%` : "Connect to view shares"}
+            </span>
           </div>
           <div className="vp-pos-stat">
             <span className="vp-pos-stat-label">Position Value</span>
             <span className="vp-pos-stat-val is-emerald">
-              {shares === null ? "-" : `$${formatPrettyAmount(positionValue)} ${symbol}`}
+              {displayShares === null ? "—" : `$${formatPrettyAmount(positionValue)} ${symbol}`}
             </span>
             <span className="vp-pos-stat-sub is-emerald">
-              +{formatPrettyUsd(accruedGain)} accrued
+              {walletConnected ? `+${formatPrettyUsd(accruedGain)} accrued` : "—"}
             </span>
           </div>
         </div>
@@ -488,8 +499,8 @@ export function UserPosition({
             <span>Amount</span>
             <span className="mono">
               {mode === "deposit"
-                ? `Available: ${tokenBalance !== null ? formatPrettyAmount(tokenBalance) : "0.00"} ${symbol}`
-                : `Idle: ${formatPrettyAmount(idleAssets)} / Max: ${formatPrettyAmount(positionValue)} ${symbol}`}
+                ? `Available: ${displayBalance !== null ? `${formatPrettyAmount(displayBalance)} ${symbol}` : "—"}`
+                : `Idle: ${formatPrettyAmount(idleAssets)} / Max: ${displayShares !== null ? `${formatPrettyAmount(positionValue)} ${symbol}` : "—"}`}
             </span>
           </div>
 
@@ -511,13 +522,13 @@ export function UserPosition({
                 type="button"
                 className="vp-max-btn"
                 onClick={() => {
-                  if (mode === "deposit" && tokenBalance !== null) {
-                    setAmountInput(formatAmount(tokenBalance));
-                  } else if (mode === "withdraw") {
+                  if (mode === "deposit" && displayBalance !== null) {
+                    setAmountInput(formatAmount(displayBalance));
+                  } else if (mode === "withdraw" && displayShares !== null) {
                     setAmountInput(formatAmount(positionValue));
                   }
                 }}
-                disabled={pending !== null}
+                disabled={pending !== null || !walletConnected}
               >
                 MAX
               </button>

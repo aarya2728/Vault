@@ -24,6 +24,11 @@ export function VaultDashboardHero({ summary }: { summary: VaultSummary | null }
       ? "Arbitrum Morpho Blue"
       : "No Active Route";
 
+  const timelockHours = summary?.timelock_duration_ms
+    ? Math.round(summary.timelock_duration_ms / 3_600_000)
+    : null;
+  const timelockLabel = timelockHours !== null ? `${timelockHours}h Timelock` : "Timelock: —";
+
   return (
     <section className="vp-hero-card">
       <div className="vp-hero-top">
@@ -36,22 +41,22 @@ export function VaultDashboardHero({ summary }: { summary: VaultSummary | null }
             Autonomous Stablecoin Yield, Governed by On-Chain Policy
           </h1>
           <p className="vp-hero-sub">
-            Single-signature cross-chain MPC liquidity routing bound by verified timelock controls.
+            Single-asset NEP-141 vault with policy-bounded execution and timelocked governance.
           </p>
         </div>
 
         <div className="vp-hero-pills">
           <span className="vp-hero-pill">
             <LockIcon width={13} height={13} />
-            <span>48h Timelock Active</span>
+            <span>{timelockLabel}</span>
           </span>
           <span className="vp-hero-pill">
             <ShieldCheckIcon width={13} height={13} />
-            <span>NEAR MPC Custody</span>
+            <span>MPC Custody (Pending)</span>
           </span>
           <span className="vp-hero-pill">
             <DiamondIcon width={13} height={13} />
-            <span>ERC-4626 Virtual Offsets</span>
+            <span>Virtual Share Offsets</span>
           </span>
         </div>
       </div>
